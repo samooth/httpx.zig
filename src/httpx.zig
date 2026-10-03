@@ -463,6 +463,7 @@ test {
     _ = @import("common/sync.zig");
     _ = @import("entropy_hygiene_test.zig");
     _ = @import("interop_test.zig");
+    _ = @import("protocols/quic/fuzz_test.zig");
     _ = @import("concurrency/queue.zig");
     _ = @import("concurrency/workerPool.zig");
     _ = @import("common/logging.zig");

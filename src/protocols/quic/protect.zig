@@ -14,6 +14,13 @@ const Aes = std.crypto.core.aes;
 pub const Error = error{
     AuthenticationFailed,
     BufferTooSmall,
+    /// The plaintext buffer did not match the ciphertext length.
+    ///
+    /// Reported rather than left to the AEAD implementation, which asserts the
+    /// two are equal and panics when they are not. Every failure here is meant
+    /// to look like a failed authentication to the caller, so a sizing mistake
+    /// must not be the one case that takes the process down.
+    BufferLengthMismatch,
 };
 
 // Header protection
@@ -224,6 +231,7 @@ pub fn openWithKeys(
     keys: @import("crypto.zig").ProtectionKeys,
     pn: u64,
 ) Error!void {
+    if (plaintextOut.len != ciphertext.len) return Error.BufferLengthMismatch;
     const nonce = buildNonce(&keys.iv, pn);
     switch (keys.cipher) {
         .aes128Gcm => {
