@@ -12,7 +12,11 @@ RFC 9000 defines QUIC, a secure, general-purpose, multiplexed transport protocol
 * **Path MTU Discovery**: Sends are capped by what the peer advertised, and padded `PATH_CHALLENGE` probes raise the estimate. See RFC 9000 section 14.
 * **Connection Migration**: Connection IDs are issued so a peer can migrate, and a new address is validated before it is used. See RFC 9000 section 9.
 * **Version Negotiation**: An unsupported version is answered rather than dropped; an incoming VN is parsed, checked and acted on, switching the client to a mutually supported version; and the resulting version is authenticated during the handshake through the `version_information` transport parameter, so a forged VN cannot force a downgrade. See RFC 9000 section 6, RFC 9368 and RFC 9369.
-* **Retry**: Integrity-tagged Retry packets (`protect.zig`) for address validation.
+* **Retry**: **not implemented.** `protect.retryIntegrityTag` computes and tests
+  the integrity tag against RFC 9001 A.4, but nothing sends a Retry packet or
+  validates one on receipt, and `buildLocalTransportParams` rejects
+  `retry_source_connection_id`. The tag is also keyed with the version 1
+  constants only. Address validation therefore relies on the token path alone.
 
 ## QUIC Packet Types
 
@@ -79,6 +83,14 @@ handshake; we always answer in the version the client chose, so a client that
 prefers version 2 but sent version 1 costs a round trip instead of getting
 version 2. Compatible negotiation also needs the client to learn the negotiated
 version from the long header, which we do not act on.
+
+### Retry (RFC 9000 section 8.1.2)
+
+The tag computation exists and is tested against RFC 9001 A.4. The behaviour
+does not: no Retry is ever sent, none is validated on receipt, and
+`retry_source_connection_id` is rejected in transport parameters. The tag is
+also derived with the version 1 key and nonce, so it would be wrong for
+version 2 even once the packet path exists.
 
 ### DPLPMTUD frames and ICMP feedback
 

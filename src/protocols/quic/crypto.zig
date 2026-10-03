@@ -240,6 +240,26 @@ pub fn initialProtectionForVersion(
     };
 }
 
+/// Derives the next phase's packet protection keys, keeping the header
+/// protection key from the previous phase.
+///
+/// RFC 9001 section 6.1: "The header protection key is not updated." That is
+/// not an oversight to be tidied up later -- it is what lets header protection
+/// protect the key phase bit. If the header protection key changed with the
+/// phase, the receiver would need the new keys to read the bit that says
+/// which keys to use.
+///
+/// Re-deriving it anyway makes two copies of this code interoperate happily,
+/// since both would be wrong the same way, and any peer that follows the RFC
+/// is rejected: the unmasked reserved bits come out non-zero and the packet
+/// is dropped as a protocol violation before the phase is ever considered.
+pub fn deriveNextPhaseKeys(next: [32]u8, previous: ProtectionKeys) ProtectionKeys {
+    var pk = deriveProtectionKeys(next);
+    @memcpy(pk.hp[0..previous.hpLen], previous.hp[0..previous.hpLen]);
+    pk.hpLen = previous.hpLen;
+    return pk;
+}
+
 /// Key update (RFC 9001 section 6): next application secret.
 pub fn nextApplicationSecret(current: [32]u8) [32]u8 {
     return nextApplicationSecretForVersion(current, 0x00000001);

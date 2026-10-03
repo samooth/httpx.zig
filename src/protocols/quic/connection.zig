@@ -89,6 +89,22 @@ pub const PnSpace = struct {
     /// Protection keys once installed (null until TLS provides them).
     keysRx: ?crypto.ProtectionKeys = null,
     keysTx: ?crypto.ProtectionKeys = null,
+    /// Receive keys for the previous key phase, kept so that a packet
+    /// reordered behind the update still decrypts (RFC 9001 section 6.1).
+    ///
+    /// The old code kept the previous keys only in locals for the length of
+    /// one trial, so a packet from the previous phase that arrived *after*
+    /// the advance had completed could not be decrypted at all. RFC 9001
+    /// calls discarding early "interpreted as packet loss by the peer", and
+    /// section 6.1 asks for retention beyond the first success.
+    keysRxPrev: ?crypto.ProtectionKeys = null,
+    /// The key phase bit those retained keys belong to. The bit is the same
+    /// for two consecutive phases, so on its own it cannot say which set of
+    /// keys to try (RFC 9001 section 6.2).
+    rxPrevPhase: bool = false,
+    /// Highest packet number decrypted with the retained keys, used to
+    /// expire them once the reordering window has passed.
+    highestRxPnPrev: i64 = -1,
     /// Key phase currently written for 1-RTT (RFC 9001 6). It used to be
     /// hardcoded to false on every packet, so the phase never moved and the
     /// 1-RTT keys never rotated.
@@ -203,6 +219,30 @@ pub const QueuedControl = struct {
     frame: frames.Frame,
     ownedReason: ?[]u8 = null,
 };
+
+/// Rotates transmit keys to the next key phase (RFC 9001 6).
+///
+/// The secret advances with the "quic ku" label, protection keys and IVs
+/// are re-derived from it, and the phase bit flips. Receive keeps its own
+/// phase: each side updates independently, which is why the peer is what
+/// tells us to move.
+/// Packets we may protect under one set of keys before rotating.
+///
+/// RFC 9001 section 6 ties the update to the AEAD confidentiality limit,
+/// which is what makes it mandatory rather than discretionary: past that
+/// many packets the AEAD leaks key-dependent information. The figure is a
+/// property of the cipher, not of QUIC, so a single constant would either
+/// rotate too eagerly or -- for the weakest cipher -- not often enough.
+/// AES-128-GCM is the tight one at 2^21; the 256-bit and ChaCha ciphers get
+/// 2^23.
+/// How far the current key phase may run past the retained previous phase
+/// before those keys are dropped (RFC 9001 section 6.1).
+///
+/// A reordered packet only has to beat its own reordering, and the update
+/// that created the second phase is itself a packet the network may have
+/// delayed. A thousand packets is far beyond any plausible reordering while
+/// still bounding the key material held.
+const KEY_PHASE_REORDER_WINDOW: i64 = 1024;
 
 pub const Connection = struct {
     allocator: Allocator,
@@ -472,23 +512,13 @@ pub const Connection = struct {
         sp.txKeyPhase = false;
         sp.rxKeyPhase = false;
         sp.packetsInPhase = 0;
+        // New keys from the handshake start a fresh phase, so nothing is
+        // retained from whatever came before.
+        sp.keysRxPrev = null;
+        sp.rxPrevPhase = false;
+        sp.highestRxPnPrev = -1;
     }
 
-    /// Rotates transmit keys to the next key phase (RFC 9001 6).
-    ///
-    /// The secret advances with the "quic ku" label, protection keys and IVs
-    /// are re-derived from it, and the phase bit flips. Receive keeps its own
-    /// phase: each side updates independently, which is why the peer is what
-    /// tells us to move.
-    /// Packets we may protect under one set of keys before rotating.
-    ///
-    /// RFC 9001 section 6 ties the update to the AEAD confidentiality limit,
-    /// which is what makes it mandatory rather than discretionary: past that
-    /// many packets the AEAD leaks key-dependent information. The figure is a
-    /// property of the cipher, not of QUIC, so a single constant would either
-    /// rotate too eagerly or -- for the weakest cipher -- not often enough.
-    /// AES-128-GCM is the tight one at 2^21; the 256-bit and ChaCha ciphers get
-    /// 2^23.
     fn confidentialityLimit(cipher: crypto.Cipher) u64 {
         return switch (cipher) {
             .aes128Gcm => 1 << 21,
@@ -500,7 +530,7 @@ pub const Connection = struct {
         const sp = &self.spaces[@intFromEnum(SpaceKind.application)];
         const cur = sp.txSecret orelse return Error.TlsDriverFailed;
         const next = crypto.nextApplicationSecret(cur);
-        sp.keysTx = crypto.deriveProtectionKeys(next);
+        sp.keysTx = crypto.deriveNextPhaseKeys(next, sp.keysTx.?);
         sp.txSecret = next;
         sp.txKeyPhase = !sp.txKeyPhase;
         sp.packetsInPhase = 0;
@@ -515,7 +545,15 @@ pub const Connection = struct {
         const sp = &self.spaces[@intFromEnum(SpaceKind.application)];
         const cur = sp.rxSecret orelse return false;
         const next = crypto.nextApplicationSecret(cur);
-        sp.keysRx = crypto.deriveProtectionKeys(next);
+        // RFC 9001 section 6.1: the endpoint MUST retain old keys until it has
+        // unprotected a packet sent with the new ones, and SHOULD keep them
+        // for some time after that. They are held here rather than in the
+        // caller's frame so that retention outlives a single decryption
+        // attempt.
+        sp.keysRxPrev = sp.keysRx;
+        sp.rxPrevPhase = sp.rxKeyPhase;
+        sp.highestRxPnPrev = sp.highestRxPn;
+        sp.keysRx = crypto.deriveNextPhaseKeys(next, sp.keysRx.?);
         sp.rxSecret = next;
         // Only the receive phase moves. The peer updating says nothing about
         // when we update: each side rotates on its own confidentiality limit,
@@ -523,6 +561,29 @@ pub const Connection = struct {
         // the bit we put on outgoing packets, which the peer then drops.
         sp.rxKeyPhase = !sp.rxKeyPhase;
         return true;
+    }
+
+    /// Forgets the retained previous-phase keys once the reordering window
+    /// they were kept for has passed (RFC 9001 section 6.1).
+    ///
+    /// Retention is bounded by packet number rather than kept forever: a peer
+    /// on the same secret can keep sending, and there is no reason to hold a
+    /// second key set for the life of the connection. The window is wide
+    /// because it has to cover loss on a path where the update was the
+    /// trigger for the delay.
+    fn expirePreviousRxPhase(self: *Connection) void {
+        const sp = &self.spaces[@intFromEnum(SpaceKind.application)];
+        if (sp.keysRxPrev == null) return;
+        if (sp.highestRxPn < 0) return;
+        if (sp.highestRxPnPrev < 0) {
+            // Nothing decrypted under the retained keys yet, so there is
+            // nothing they could still be needed for.
+            sp.keysRxPrev = null;
+            return;
+        }
+        if (sp.highestRxPn > sp.highestRxPnPrev + KEY_PHASE_REORDER_WINDOW) {
+            sp.keysRxPrev = null;
+        }
     }
 
     pub fn installZeroRttKeys(self: *Connection, secret: [32]u8, isTx: bool) void {
@@ -1228,6 +1289,9 @@ pub const Connection = struct {
             sp.txKeyPhase = false;
             sp.rxKeyPhase = false;
             sp.packetsInPhase = 0;
+            sp.keysRxPrev = null;
+            sp.rxPrevPhase = false;
+            sp.highestRxPnPrev = -1;
             sp.nextPn = 0;
             sp.largestAcked = null;
             sp.highestRxPn = -1;
@@ -1667,27 +1731,52 @@ pub const Connection = struct {
         var pt: [MAX_DATAGRAM]u8 = undefined;
 
         if (peerPhase != sp.rxKeyPhase) {
-            // The peer updated ahead of us. Try its phase; if those keys do
-            // not open the packet then it was our own phase, late.
-            const prevKeys = sp.keysRx;
-            const prevSecret = sp.rxSecret;
-            const prevPhase = sp.rxKeyPhase;
-            _ = self.advanceRxKeyPhase();
-            const trial = sp.keysRx.?;
-            var opened = false;
-            _ = &opened;
-            if (protect.tryOpen(pt[0..ctLen], work[aadLen..][0..ctLen], work[aadLen + ctLen ..][0..16].*, work[0..aadLen], trial, pn)) opened = true;
-            if (opened) {
-                keys = trial;
-            } else {
-                // Not an update. Restore, then accept under the old keys:
-                // reordered packets from the previous phase must still
-                // decrypt, which is why they are not simply discarded.
-                sp.keysRx = prevKeys;
-                sp.rxSecret = prevSecret;
-                sp.rxKeyPhase = prevPhase;
-                protect.openWithKeys(pt[0..ctLen], work[aadLen..][0..ctLen], work[aadLen + ctLen ..][0..16].*, work[0..aadLen], keys, pn) catch
-                    return Error.AuthenticationFailed;
+            // The bit is the same for two consecutive phases, so it cannot
+            // tell us whether this is a packet from the phase we are in or
+            // one from the phase before it (RFC 9001 section 6.2). Try the
+            // retained previous-phase keys first: a packet reordered behind
+            // the update looks exactly like the peer updating again, and
+            // advancing on it would discard the phase we still need.
+            var openedWithPrev = false;
+            if (sp.keysRxPrev) |prev| {
+                if (sp.rxPrevPhase == peerPhase) {
+                    if (protect.tryOpen(pt[0..ctLen], work[aadLen..][0..ctLen], work[aadLen + ctLen ..][0..16].*, work[0..aadLen], prev, pn)) {
+                        openedWithPrev = true;
+                        keys = prev;
+                        sp.highestRxPnPrev = @max(sp.highestRxPnPrev, @as(i64, @intCast(@min(pn, 1 << 62))));
+                    }
+                }
+            }
+            if (!openedWithPrev) {
+                // Not a reordered packet from the previous phase, so try the
+                // next one. Whether those keys actually open it is decided by
+                // the attempt, which is how "peer updated" is told apart from
+                // "packet is corrupt".
+                const curKeys = sp.keysRx;
+                const curSecret = sp.rxSecret;
+                const curPhase = sp.rxKeyPhase;
+                const curPrev = sp.keysRxPrev;
+                const curPrevPhase = sp.rxPrevPhase;
+                const curPrevHighest = sp.highestRxPnPrev;
+                _ = self.advanceRxKeyPhase();
+                const trial = sp.keysRx.?;
+                if (protect.tryOpen(pt[0..ctLen], work[aadLen..][0..ctLen], work[aadLen + ctLen ..][0..16].*, work[0..aadLen], trial, pn)) {
+                    keys = trial;
+                } else {
+                    // Neither phase opened it, so it is not an update.
+                    // Restore fully: leaving the previous phase retained while
+                    // having derived a phase we then discarded would drop a
+                    // reordered packet that the retained keys would have
+                    // opened.
+                    sp.keysRx = curKeys;
+                    sp.rxSecret = curSecret;
+                    sp.rxKeyPhase = curPhase;
+                    sp.keysRxPrev = curPrev;
+                    sp.rxPrevPhase = curPrevPhase;
+                    sp.highestRxPnPrev = curPrevHighest;
+                    protect.openWithKeys(pt[0..ctLen], work[aadLen..][0..ctLen], work[aadLen + ctLen ..][0..16].*, work[0..aadLen], keys, pn) catch
+                        return Error.AuthenticationFailed;
+                }
             }
         } else {
             protect.openWithKeys(pt[0..ctLen], work[aadLen..][0..ctLen], work[aadLen + ctLen ..][0..16].*, work[0..aadLen], keys, pn) catch
@@ -1695,6 +1784,7 @@ pub const Connection = struct {
         }
 
         sp.highestRxPn = @max(sp.highestRxPn, @as(i64, @intCast(@min(pn, 1 << 62))));
+        self.expirePreviousRxPhase();
         sp.largestAcked = if (sp.largestAcked) |old| @max(old, pn) else pn;
         sp.acktr.add(pn) catch |e| switch (e) {
             // Duplicates carry no new information: drop without
@@ -4324,4 +4414,248 @@ test "the client's offered versions match the selection order" {
     for (paramsMod.preferredVersionsOrdered()) |v| {
         try std.testing.expect(v == packetMod.preferredVersions[0] or v == packetMod.preferredVersions[1]);
     }
+}
+
+test "a packet held back across a key update still decrypts afterwards" {
+    const a = std.testing.allocator;
+    var ctx = @import("../../sockets/tcp.zig").IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var cli = try Connection.init(a, ctx.io, .client, .{});
+    defer cli.deinit();
+    var srv = try Connection.init(a, ctx.io, .server, .{});
+    defer srv.deinit();
+
+    try cli.installKeys(.application, @splat(0xA1), @splat(0xB2));
+    try srv.installKeys(.application, @splat(0xB2), @splat(0xA1));
+    // Short header packets are matched against the connection ID the peer
+    // issued (RFC 9000 section 5.3), so each side has to address the other.
+    @memcpy(srv.dcid[0..cli.scidLen], cli.scid[0..cli.scidLen]);
+    srv.dcidLen = cli.scidLen;
+    @memcpy(cli.dcid[0..srv.scidLen], srv.scid[0..srv.scidLen]);
+    cli.dcidLen = srv.scidLen;
+
+    const sp = &srv.spaces[2];
+
+    // Packet 0, sealed under phase 0 and then delayed by the network.
+    var payload: std.ArrayList(u8) = .empty;
+    defer payload.deinit(a);
+    frames.encode(&payload, a, .{ .ping = {} }) catch return;
+    try cli.packetize(.application, &payload, 100);
+    const held = try cli.takeOutput(a);
+    defer a.free(held);
+
+    // Packet 1, also phase 0, overtakes it. The server is still in phase 0
+    // and has now seen a higher packet number from that phase.
+    payload.clearRetainingCapacity();
+    frames.encode(&payload, a, .{ .ping = {} }) catch return;
+    try cli.packetize(.application, &payload, 101);
+    {
+        const out = try cli.takeOutput(a);
+        defer a.free(out);
+        try srv.receiveDatagram(out, 110);
+    }
+    try std.testing.expectEqual(@as(i64, 1), sp.highestRxPn);
+    try std.testing.expect(sp.keysRxPrev == null);
+
+    // The peer updates. Packet 2 goes out under phase 1 and moves the server
+    // forward, so the retained keys are now genuinely previous-phase.
+    try cli.initiateKeyUpdate();
+    payload.clearRetainingCapacity();
+    frames.encode(&payload, a, .{ .ping = {} }) catch return;
+    try cli.packetize(.application, &payload, 120);
+    {
+        const out = try cli.takeOutput(a);
+        defer a.free(out);
+        try srv.receiveDatagram(out, 130);
+    }
+    try std.testing.expect(sp.rxKeyPhase);
+    try std.testing.expect(sp.keysRxPrev != null);
+
+    // Now the delayed packet arrives. Its key phase bit is the same as the
+    // one we are in, because the bit repeats every two phases, so it cannot
+    // be told apart from a further peer update by that alone (RFC 9001 6.2).
+    // Before old keys were retained this failed authentication, and the peer
+    // counted it as loss.
+    try srv.receiveDatagram(held, 140);
+    try std.testing.expect(sp.keysRxPrev != null);
+    try std.testing.expectEqual(@as(i64, 2), sp.highestRxPn);
+}
+
+test "retained previous-phase keys are dropped once the window has passed" {
+    const a = std.testing.allocator;
+    var ctx = @import("../../sockets/tcp.zig").IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var cli = try Connection.init(a, ctx.io, .client, .{});
+    defer cli.deinit();
+    var srv = try Connection.init(a, ctx.io, .server, .{});
+    defer srv.deinit();
+    try cli.installKeys(.application, @splat(0xA1), @splat(0xB2));
+    try srv.installKeys(.application, @splat(0xB2), @splat(0xA1));
+    const sp = &srv.spaces[2];
+
+    // Reach the previous phase first, so there is a window to move past.
+    sp.highestRxPn = 10;
+    _ = srv.advanceRxKeyPhase();
+    try std.testing.expect(sp.keysRxPrev != null);
+    try std.testing.expectEqual(@as(i64, 10), sp.highestRxPnPrev);
+
+    // Still inside the window: retained.
+    sp.highestRxPn = 10 + KEY_PHASE_REORDER_WINDOW - 1;
+    srv.expirePreviousRxPhase();
+    try std.testing.expect(sp.keysRxPrev != null);
+
+    // Past it: dropped, so a long-lived connection does not hold a second key
+    // set forever.
+    sp.highestRxPn = 10 + KEY_PHASE_REORDER_WINDOW + 1;
+    srv.expirePreviousRxPhase();
+    try std.testing.expect(sp.keysRxPrev == null);
+}
+
+test "the header protection key survives a key update" {
+    // RFC 9001 section 6.1: the header protection key is not updated. This is
+    // load-bearing rather than an omission: header protection is what protects
+    // the key phase bit, so changing the key with the phase would make the bit
+    // unreadable without already knowing the answer.
+    const a = std.testing.allocator;
+    var ctx = @import("../../sockets/tcp.zig").IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var cli = try Connection.init(a, ctx.io, .client, .{});
+    defer cli.deinit();
+    try cli.installKeys(.application, @splat(0xA1), @splat(0xA1));
+
+    const sp = &cli.spaces[2];
+    const hp0: [16]u8 = sp.keysTx.?.hp[0..16].*;
+    const key0: [16]u8 = sp.keysTx.?.key[0..16].*;
+    try std.testing.expectEqual(@as(usize, 16), sp.keysTx.?.hpLen);
+
+    // One update: the phase bit toggles, so an even number would end up back
+    // where it started.
+    try cli.initiateKeyUpdate();
+    try std.testing.expect(sp.txKeyPhase);
+
+    // Header protection key unchanged, packet protection key changed.
+    try std.testing.expectEqualSlices(u8, hp0[0..], sp.keysTx.?.hp[0..sp.keysTx.?.hpLen][0..16]);
+    try std.testing.expect(!std.mem.eql(u8, key0[0..], sp.keysTx.?.key[0..16]));
+
+    // And the receive side behaves the same way.
+    const rxHp: [16]u8 = sp.keysRx.?.hp[0..16].*;
+    _ = cli.advanceRxKeyPhase();
+    try std.testing.expectEqualSlices(u8, rxHp[0..], sp.keysRx.?.hp[0..sp.keysRx.?.hpLen][0..16]);
+}
+
+test "a key update round-trips against a peer that keeps one header key" {
+    // Both endpoints here follow RFC 9001 section 6.1 rather than each other:
+    // this is the arrangement a real peer produces, and it only works because
+    // the header protection key is carried across the update.
+    const a = std.testing.allocator;
+    var ctx = @import("../../sockets/tcp.zig").IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var cli = try Connection.init(a, ctx.io, .client, .{});
+    defer cli.deinit();
+    var srv = try Connection.init(a, ctx.io, .server, .{});
+    defer srv.deinit();
+    try cli.installKeys(.application, @splat(0xA1), @splat(0xB2));
+    try srv.installKeys(.application, @splat(0xB2), @splat(0xA1));
+    @memcpy(srv.dcid[0..cli.scidLen], cli.scid[0..cli.scidLen]);
+    srv.dcidLen = cli.scidLen;
+    @memcpy(cli.dcid[0..srv.scidLen], srv.scid[0..srv.scidLen]);
+    cli.dcidLen = srv.scidLen;
+
+    var payload: std.ArrayList(u8) = .empty;
+    defer payload.deinit(a);
+
+    // Traffic in phase 0.
+    frames.encode(&payload, a, .{ .ping = {} }) catch return;
+    try cli.packetize(.application, &payload, 100);
+    {
+        const out = try cli.takeOutput(a);
+        defer a.free(out);
+        try srv.receiveDatagram(out, 101);
+    }
+
+    // Update, then traffic in phase 1. The receiver has to unmask the header
+    // with a key it derived in phase 0 to learn which phase this is.
+    try cli.initiateKeyUpdate();
+    payload.clearRetainingCapacity();
+    frames.encode(&payload, a, .{ .ping = {} }) catch return;
+    try cli.packetize(.application, &payload, 110);
+    {
+        const out = try cli.takeOutput(a);
+        defer a.free(out);
+        try srv.receiveDatagram(out, 111);
+    }
+    try std.testing.expect(srv.spaces[2].rxKeyPhase);
+
+    // And the reverse direction. The server has not rotated its own transmit
+    // keys, so it still sends in phase 0, and the client -- which did rotate
+    // its transmit keys but not its receive keys -- must accept that without
+    // moving. This is the separation the two phase fields exist for.
+    payload.clearRetainingCapacity();
+    frames.encode(&payload, a, .{ .ping = {} }) catch return;
+    try srv.packetize(.application, &payload, 120);
+    {
+        const out = try srv.takeOutput(a);
+        defer a.free(out);
+        try cli.receiveDatagram(out, 121);
+    }
+    try std.testing.expect(!cli.spaces[2].rxKeyPhase);
+    try cli.installKeys(.application, @splat(0xB2), @splat(0xA1));
+    _ = srv.advanceRxKeyPhase();
+}
+
+test "previous-phase keys are expired by the receive path, not only on demand" {
+    // The expiry test above calls the helper directly, which leaves the call
+    // site in the receive path unverified: removing it changed no result. This
+    // drives it through an actual delivery instead.
+    const a = std.testing.allocator;
+    var ctx = @import("../../sockets/tcp.zig").IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var cli = try Connection.init(a, ctx.io, .client, .{});
+    defer cli.deinit();
+    var srv = try Connection.init(a, ctx.io, .server, .{});
+    defer srv.deinit();
+    try cli.installKeys(.application, @splat(0xA1), @splat(0xB2));
+    try srv.installKeys(.application, @splat(0xB2), @splat(0xA1));
+    @memcpy(srv.dcid[0..cli.scidLen], cli.scid[0..cli.scidLen]);
+    srv.dcidLen = cli.scidLen;
+    @memcpy(cli.dcid[0..srv.scidLen], srv.scid[0..srv.scidLen]);
+    cli.dcidLen = srv.scidLen;
+
+    var payload: std.ArrayList(u8) = .empty;
+    defer payload.deinit(a);
+
+    // One packet in phase 0, so the server has a previous phase with a
+    // packet number in it.
+    frames.encode(&payload, a, .{ .ping = {} }) catch return;
+    try cli.packetize(.application, &payload, 100);
+    {
+        const out = try cli.takeOutput(a);
+        defer a.free(out);
+        try srv.receiveDatagram(out, 101);
+    }
+
+    // Move the server into phase 1 without needing 1024 packets: the retained
+    // keys come from the phase 0 delivery above, and the current phase is
+    // then placed past the window.
+    const sp = &srv.spaces[2];
+    _ = srv.advanceRxKeyPhase();
+    try std.testing.expect(sp.keysRxPrev != null);
+    sp.highestRxPn = sp.highestRxPnPrev + KEY_PHASE_REORDER_WINDOW + 1;
+
+    // A single delivery in the new phase must be enough to drop them.
+    try cli.initiateKeyUpdate();
+    payload.clearRetainingCapacity();
+    frames.encode(&payload, a, .{ .ping = {} }) catch return;
+    try cli.packetize(.application, &payload, 110);
+    {
+        const out = try cli.takeOutput(a);
+        defer a.free(out);
+        try srv.receiveDatagram(out, 111);
+    }
+    try std.testing.expect(sp.keysRxPrev == null);
 }
