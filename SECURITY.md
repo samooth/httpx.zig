@@ -109,6 +109,27 @@ When reporting a vulnerability, please include:
 
 ---
 
+## Security Test Coverage
+
+`httpx.zig` ships an in-tree security regression suite (`src/security_regression_test.zig`)
+that runs as part of `zig build test`. It pins invariants by attack *class*
+(not by vendor CVE), covering:
+
+- HTTP/1 request smuggling (CL/TE ambiguity, obs-fold, duplicate CL, oversized targets)
+- HTTP/2 framing abuse (flow control, SETTINGS ranges, padding, self-dependency)
+- HTTP/3 frame parsing (truncation + mutation fuzz)
+- DNS name compression (pointer loops, depth limits, truncation)
+- TLS hostname/wildcard matching (SNI bypass)
+- Static file path traversal and percent-encoding
+- Range request integer overflow
+- HPACK/QPACK header compression (table size, header-list size, Huffman length)
+- CSRF, CORS, rate limiting
+- Multipart limits (parts, part size, total size)
+
+Heavier integration, load, and handshake-level suites live in the companion
+repository **[httpx.zig-hardening](https://github.com/samooth/httpx.zig-hardening)**,
+which drives a real server with external clients (openssl, curl, aioquic).
+
 ## Security Best Practices for Users
 
 When using `httpx.zig` in production:

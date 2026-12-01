@@ -794,8 +794,11 @@ zig build run-<example-name>
 
 ```bash
 # Host runtime validation
-zig build test
+zig build test               # unit + security regression suite (src/security_regression_test.zig)
 zig build run-all-examples   # Runs sequentially to prevent parallel compiler OOM
+
+# Security tests are part of `zig build test` (see SECURITY.md).
+# Heavier integration/load/handshake suites: github.com/samooth/httpx.zig-hardening
 
 # Cross-target library compile validation
 zig build build-all-examples -Dtarget=x86_64-linux-gnu
