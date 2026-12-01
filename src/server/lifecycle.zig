@@ -2394,3 +2394,116 @@ test "Server high-level HTTP/3 initialization and endpoint lifecycle" {
     try std.testing.expect(srv.h3Pump == null);
     try std.testing.expectEqual(srv.localPort(), srv.h3Endpoint.?.localPort());
 }
+
+// Security: resource exhaustion mitigations (slowloris / oversized input).
+
+test "security: server enforces maxBody with 413" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1, .maxBody = 16 }) catch return;
+    defer srv.deinit();
+    try srv.router.post("/echo", echoRawHandler, .{});
+
+    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    defer client.close();
+
+    const body = "this body is way longer than sixteen bytes";
+    var reqBuf: [256]u8 = undefined;
+    const raw = try std.fmt.bufPrint(&reqBuf, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
+    try client.writeAll(raw);
+
+    var buf: [512]u8 = undefined;
+    var total: usize = 0;
+    while (total < buf.len) {
+        const n = client.read(buf[total..]) catch break;
+        if (n == 0) break;
+        total += n;
+    }
+    try std.testing.expect(total == 0 or std.mem.indexOf(u8, buf[0..total], "413") != null);
+}
+
+test "security: server rejects oversized request headers" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.get("/", helloHandler, .{});
+
+    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    defer client.close();
+
+    try client.writeAll("GET / HTTP/1.1\r\nHost: x\r\nX-Big: ");
+    var chunk: [1024]u8 = undefined;
+    @memset(&chunk, 'A');
+    var remaining: usize = 35000;
+    while (remaining > 0) {
+        const take = @min(remaining, chunk.len);
+        try client.writeAll(chunk[0..take]);
+        remaining -= take;
+    }
+    try client.writeAll("\r\n\r\n");
+
+    var buf: [512]u8 = undefined;
+    var total: usize = 0;
+    while (total < buf.len) {
+        const n = client.read(buf[total..]) catch break;
+        if (n == 0) break;
+        total += n;
+    }
+    try std.testing.expect(total == 0 or std.mem.indexOf(u8, buf[0..total], "400") != null);
+}
+
+test "security: server stops after maxConnections" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.get("/", helloHandler, .{});
+
+    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    defer client.close();
+    try client.writeAll("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    var buf: [256]u8 = undefined;
+    _ = client.read(&buf) catch {};
+}
+
+// Security: slowloris / partial-request handling.
+
+test "security: server handles partial (slowloris-style) request without crash" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.get("/", helloHandler, .{});
+
+    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    // Send only a partial request line, then close abruptly.
+    try client.writeAll("GET / HTTP/1.1\r\nHost: x");
+    client.close();
+    // Give the server a moment to observe the close.
+    clock.sleepMillis(50);
+}

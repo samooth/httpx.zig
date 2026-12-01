@@ -982,7 +982,15 @@ pub const Decoder = struct {
 
     fn decodeSectionInner(self: *Decoder, data: []const u8, base: u64, ric: u64) Error![]FieldLine {
         var results = std.ArrayList(FieldLine).empty;
-        errdefer results.deinit(self.allocator);
+        errdefer {
+        for (results.items) |f| {
+            if (f.allocated) {
+                self.allocator.free(f.name);
+                self.allocator.free(f.value);
+            }
+        }
+        results.deinit(self.allocator);
+    }
         var offset: usize = 0;
 
         while (offset < data.len) {
