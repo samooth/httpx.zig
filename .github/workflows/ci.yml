@@ -145,11 +145,15 @@ jobs:
       # No runner ships aioquic. The test asks the interpreter whether it
       # imports and skips if not, so this step is what makes the HTTP/3
       # interop reachable rather than permanently skipped.
+      # A venv rather than a bare pip install: Homebrew's Python on macOS is
+      # externally managed and refuses installs outside one (PEP 668).
       - name: Install aioquic
         shell: bash
         run: |
-          python3 -m pip install --quiet --disable-pip-version-check aioquic
-          python3 -c "import aioquic; print('aioquic', aioquic.__version__)"
+          python3 -m venv "$RUNNER_TEMP/aioquic-venv"
+          "$RUNNER_TEMP/aioquic-venv/bin/pip" install --quiet --disable-pip-version-check aioquic
+          echo "$RUNNER_TEMP/aioquic-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/aioquic-venv/bin/python" -c "import aioquic; print('aioquic', aioquic.__version__)"
 
       - name: Interop tests
         shell: bash
@@ -221,18 +225,10 @@ jobs:
           key: zig-${{ matrix.name }}-${{ hashFiles('src/**', 'build.zig', 'build.zig.zon') }}
           restore-keys: zig-${{ matrix.name }}-
 
-      - name: Install cross-compilation deps
-        if: contains(matrix.target, 'linux') && !startsWith(matrix.target, 'x86')
-        run: |
-          sudo apt-get update
-          case "${{ matrix.target }}" in
-            aarch64-linux*)
-              sudo apt-get install -y qemu-user-static
-              ;;
-            arm-linux-*)
-              sudo apt-get install -y qemu-user-static
-              ;;
-          esac
+      # No qemu install here: this job only *builds* for the foreign target,
+      # it never executes the artifacts. The old apt-get install of
+      # qemu-user-static now fails on the Ubuntu 26.04 runner image
+      # ("no installation candidate") and took the whole job down with it.
 
       - name: Build (Debug)
         run: zig build -Dtarget=${{ matrix.target }} -Doptimize=Debug

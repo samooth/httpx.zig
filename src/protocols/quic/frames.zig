@@ -150,13 +150,13 @@ pub fn decode(data: []const u8, pos: *usize) Error!Frame {
             pos.* += 1;
             const largest = try dv(data, pos);
             const delay = try dv(data, pos);
-            const firstRange = try dv(data, pos);
-            // Validate: first range must not underflow below zero pn space.
-            if (firstRange > largest) return Error.InvalidFrame;
-
+            // RFC 9000 section 19.3: ACK Range Count precedes First ACK Range.
             const rangeCountRaw = try dv(data, pos);
             const rangeCount: usize = @intCast(rangeCountRaw);
             if (rangeCount > 64) return Error.InvalidFrame;
+            const firstRange = try dv(data, pos);
+            // Validate: first range must not underflow below zero pn space.
+            if (firstRange > largest) return Error.InvalidFrame;
 
             var rangesBuf: [64]AckRange = undefined;
             var prevLow: u64 = largest - firstRange;
@@ -455,8 +455,9 @@ pub fn encodeAckFromBlocks(
     try out.append(gpa, typeByte);
     try putV(out, gpa, largest);
     try putV(out, gpa, ackDelay);
-    try putV(out, gpa, firstRange);
+    // RFC 9000 section 19.3: ACK Range Count precedes First ACK Range.
     try putV(out, gpa, blocks.len - 1);
+    try putV(out, gpa, firstRange);
 
     var prevLow: u64 = top.highest -| (top.len -| 1);
     for (blocks[1..]) |b| {
@@ -560,8 +561,8 @@ test "ack rejects malformed ranges" {
     try list.append(std.testing.allocator, 0x02);
     try putV(&list, std.testing.allocator, 5); // largest
     try putV(&list, std.testing.allocator, 0); // delay
-    try putV(&list, std.testing.allocator, 10); // firstRange > largest -> invalid
     try putV(&list, std.testing.allocator, 0); // range count
+    try putV(&list, std.testing.allocator, 10); // firstRange > largest -> invalid
 
     var pos: usize = 0;
     try std.testing.expectError(Error.InvalidFrame, decode(list.items, &pos));
