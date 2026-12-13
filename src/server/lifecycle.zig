@@ -2543,7 +2543,11 @@ test "security: server decodes chunked request bodies" {
     defer srv.deinit();
     try srv.router.post("/echo", echoRawHandler, .{});
 
-    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
     const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
     defer t.join();
 
