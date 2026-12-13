@@ -205,7 +205,7 @@ test "security: dns name decoding rejects loops and excessive pointers" {
     try std.testing.expectError(error.Truncated, dns.decodeName(a, &empty, &off3, 0));
 
     // EDNS extended label (0x40 prefix) is unsupported.
-    const edns = [_]u8{ 0x41 };
+    const edns = [_]u8{0x41};
     var off4: usize = 0;
     try std.testing.expectError(error.BadLabel, dns.decodeName(a, &edns, &off4, 0));
 
@@ -284,11 +284,11 @@ test "security: http3 frame parser survives truncation and mutation" {
 test "security: hpack decoder survives truncation and mutation" {
     const a = std.testing.allocator;
     const seeds = [_][]const u8{
-        "\x82",             // indexed: :method GET
-        "\x84\x86",         // indexed: :path /, :scheme http
-        "\x00",             // literal (truncated name)
-        "\x20\x00",         // dynamic table size update to 0
-        "\x10\x00\x00",     // literal without indexing, empty name/value
+        "\x82", // indexed: :method GET
+        "\x84\x86", // indexed: :path /, :scheme http
+        "\x00", // literal (truncated name)
+        "\x20\x00", // dynamic table size update to 0
+        "\x10\x00\x00", // literal without indexing, empty name/value
     };
 
     // Truncation sweep.
@@ -343,8 +343,8 @@ test "security: hpack decoder survives truncation and mutation" {
 test "security: qpack decoder survives truncation and mutation" {
     const a = std.testing.allocator;
     const seeds = [_][]const u8{
-        "\x00\x00",         // empty RIC/base, no fields
-        "\x00\x00\x00",     // one empty field line
+        "\x00\x00", // empty RIC/base, no fields
+        "\x00\x00\x00", // one empty field line
     };
 
     var prng = std.Random.DefaultPrng.init(0x5150);

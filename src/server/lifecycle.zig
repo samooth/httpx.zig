@@ -2406,7 +2406,11 @@ test "security: server enforces maxBody with 413" {
     defer srv.deinit();
     try srv.router.post("/echo", echoRawHandler, .{});
 
-    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
     const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
     defer t.join();
 
@@ -2437,7 +2441,11 @@ test "security: server rejects oversized request headers" {
     defer srv.deinit();
     try srv.router.get("/", helloHandler, .{});
 
-    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
     const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
     defer t.join();
 
@@ -2474,7 +2482,11 @@ test "security: server stops after maxConnections" {
     defer srv.deinit();
     try srv.router.get("/", helloHandler, .{});
 
-    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
     const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
     defer t.join();
 
@@ -2496,7 +2508,11 @@ test "security: server handles partial (slowloris-style) request without crash" 
     defer srv.deinit();
     try srv.router.get("/", helloHandler, .{});
 
-    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
     const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
     defer t.join();
 
