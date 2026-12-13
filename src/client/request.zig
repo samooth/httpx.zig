@@ -1418,7 +1418,11 @@ fn readFullResponseWithOptions(a: Allocator, conn: anytype, isHead: bool, opts: 
     }
 
     var body: std.ArrayList(u8) = .empty;
-    errdefer body.deinit(a);
+    // `defer`, not `errdefer`: the chunked branch returns without transferring
+    // ownership (it hands out a separate decoded buffer), so the raw buffer
+    // must be freed on success too. The non-chunked branch calls
+    // toOwnedSlice first, which empties the list, so this is a no-op there.
+    defer body.deinit(a);
     if (acc.items.len - headEnd > maxResponseBodySize) return Error.ResponseTooLarge;
     try body.appendSlice(a, acc.items[headEnd..]);
 
@@ -1475,12 +1479,15 @@ fn decodeChunked(a: Allocator, wireIn: []const u8) ![]u8 {
     defer a.free(wire);
 
     var dec = parserMod.ChunkedDecoder{};
-    const tail = dec.decode(wire) catch |e| switch (e) {
+    _ = dec.decode(wire) catch |e| switch (e) {
         error.Incomplete => return error.Incomplete,
         else => return e,
     };
-    const produced = wire.len - tail;
-    return a.dupe(u8, wire[0..produced]);
+    // decode() compacts the payload to the front of `wire` and returns the
+    // number of raw bytes consumed (which includes the terminating chunk and
+    // any pipelined tail). The payload is exactly wire[0..decodedLen]; using
+    // the returned offset as a length yields the pipelined tail instead.
+    return a.dupe(u8, wire[0..dec.decodedLen]);
 }
 
 fn isRedirect(status: u16) bool {
@@ -2008,4 +2015,19 @@ test "buildTarget preserves URL query and merges option query" {
         defer a.free(t);
         try std.testing.expectEqualStrings("/s?q=zig&tag=a%26b&n=x", t);
     }
+}
+
+test "decodeChunked returns the payload, not the pipelined tail" {
+    const a = std.testing.allocator;
+
+    const one = try decodeChunked(a, "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n");
+    defer a.free(one);
+    try std.testing.expectEqualStrings("hello world", one);
+
+    // Bytes after the terminating chunk belong to the next message and must
+    // never leak into this body (they used to: the returned offset was used
+    // as a length).
+    const two = try decodeChunked(a, "3\r\nabc\r\n0\r\n\r\nEXTRA");
+    defer a.free(two);
+    try std.testing.expectEqualStrings("abc", two);
 }

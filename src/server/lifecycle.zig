@@ -1489,8 +1489,19 @@ pub const Server = struct {
                     raw.appendSlice(arena, headBuf[blk.end..filled]) catch return false;
                     var unparsed: usize = 0;
                     while (true) {
-                        const tail = dec.decode(raw.items[unparsed..]) catch |e| switch (e) {
+                        _ = dec.decode(raw.items[unparsed..]) catch |e| switch (e) {
                             error.Incomplete => {
+                                // Copy out what the decoder produced so far,
+                                // then drop the consumed prefix before more
+                                // bytes arrive (the decoder's streaming
+                                // contract). decodedLen (not the returned
+                                // offset) is the payload length.
+                                acc.appendSlice(arena, raw.items[unparsed..][0..dec.decodedLen]) catch return false;
+                                unparsed += dec.rawConsumed;
+                                if (acc.items.len > self.cfg.maxBody) {
+                                    _ = sendSimpleError(conn, 413, "payload too large") catch 0;
+                                    return false;
+                                }
                                 const n = conn.read(headBuf[0..]) catch return false;
                                 if (n == 0) return false;
                                 raw.appendSlice(arena, headBuf[0..n]) catch return false;
@@ -1498,9 +1509,8 @@ pub const Server = struct {
                             },
                             else => return false,
                         };
-                        const produced = raw.items.len - unparsed - tail;
-                        acc.appendSlice(arena, raw.items[unparsed..][0..produced]) catch return false;
-                        unparsed += produced;
+                        acc.appendSlice(arena, raw.items[unparsed..][0..dec.decodedLen]) catch return false;
+                        unparsed += dec.rawConsumed;
                         if (dec.state == .done) break;
                         const n = conn.read(headBuf[0..]) catch return false;
                         if (n == 0) return false;
@@ -2522,4 +2532,35 @@ test "security: server handles partial (slowloris-style) request without crash" 
     client.close();
     // Give the server a moment to observe the close.
     clock.sleepMillis(50);
+}
+
+test "security: server decodes chunked request bodies" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.post("/echo", echoRawHandler, .{});
+
+    const Runner = struct { fn run(s: *Server) void { s.run(); } };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    defer client.close();
+
+    // Chunked body split across chunk sizes, no Content-Length.
+    try client.writeAll("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+        "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n");
+
+    var buf: [1024]u8 = undefined;
+    var total: usize = 0;
+    while (total < buf.len) {
+        const n = client.read(buf[total..]) catch break;
+        if (n == 0) break;
+        total += n;
+        if (std.mem.indexOf(u8, buf[0..total], "hello world") != null) break;
+    }
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..total], "hello world") != null);
 }
