@@ -42,7 +42,11 @@ pub const Error = frameMod.Error || hpackMod.Error || streamMod.Stream.RecvError
 pub const DEFAULT_HEADER_TABLE_SIZE: u32 = 4096;
 pub const DEFAULT_MAX_CONCURRENT: u32 = 100;
 pub const DEFAULT_INITIAL_WINDOW: u32 = 65535;
-pub const DEFAULT_MAX_HEADER_LIST: u32 = 0xFFFFFFFF;
+/// Largest decoded header list we accept by default. RFC 9113 Section 6.5.2
+/// lets a peer send any list size we do not bound, and every decoded field is
+/// heap-allocated, so "unlimited" is a memory-exhaustion lever. 64 KiB fits
+/// real request heads with room to spare.
+pub const DEFAULT_MAX_HEADER_LIST: u32 = 64 * 1024;
 
 /// One direction of SETTINGS.
 pub const Settings = struct {
@@ -940,4 +944,27 @@ test "validatePseudoHeaders rejects uppercase, forbidden headers and mixed pseud
         .{ .name = ":method", .value = "GET" },
     };
     try std.testing.expect(!Session.validatePseudoHeaders(&badMixed));
+}
+
+test "default header list size is bounded and enforced" {
+    const a = std.testing.allocator;
+    var server = try Session.init(a, .server, .{});
+    defer server.deinit();
+
+    // The default must be a real bound, not "unlimited": every decoded field
+    // is heap-allocated and the peer chooses how many to send.
+    try std.testing.expectEqual(DEFAULT_MAX_HEADER_LIST, server.localSettings.maxHeaderListSize);
+    try std.testing.expectEqual(@as(usize, DEFAULT_MAX_HEADER_LIST), server.hdec.maxHeaderList);
+
+    try server.feed(frameMod.CONNECTION_PREFACE);
+
+    // Each indexed :method field decodes to ENTRY_OVERHEAD + ":method" + "GET"
+    // = 42 bytes, so this block is past the bound while fitting in one frame.
+    const bomb = @as([1600]u8, @splat(0x82));
+    var wire = std.ArrayList(u8).empty;
+    defer wire.deinit(a);
+    try frameMod.writeHeader(&wire, a, bomb.len, .headers, frameMod.Flags.END_HEADERS, 1);
+    try wire.appendSlice(a, &bomb);
+    // EnhanceYourCalm surfaces as ProtocolViolation through connError.
+    try std.testing.expectError(Error.ProtocolViolation, server.feed(wire.items));
 }
