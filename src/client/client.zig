@@ -854,7 +854,14 @@ pub const Client = struct {
         // Headers: support both []const Header and struct literal
         if (@hasField(@TypeOf(opts), "headers")) {
             const H = @TypeOf(opts.headers);
-            if (comptime @typeInfo(H) == .pointer and @typeInfo(H).pointer.size == .slice) {
+            // A slice and a pointer-to-array (`&.{ ... }`) are both natural
+            // spellings of a header list. Accepting only the slice silently
+            // dropped every header -- including Authorization -- when the
+            // caller passed a pointer to an array literal.
+            if (comptime @typeInfo(H) == .pointer and
+                (@typeInfo(H).pointer.size == .slice or
+                    (@typeInfo(H).pointer.size == .one and @typeInfo(@typeInfo(H).pointer.child) == .array)))
+            {
                 for (opts.headers) |h| {
                     if (std.ascii.eqlIgnoreCase(h.name, "content-type")) userHasContentType = true;
                     hdrs.append(self.allocator, h) catch return Error.OutOfMemory;

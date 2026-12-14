@@ -1498,7 +1498,12 @@ fn isRedirect(status: u16) bool {
 fn sameOrigin(base: *const uriMod.Uri, location: []const u8) bool {
     if (std.mem.indexOf(u8, location, "://") == null) return true;
     const parsed = uriMod.parse(location) catch return false;
-    return std.mem.eql(u8, base.scheme, parsed.scheme) and std.mem.eql(u8, base.host, parsed.host);
+    // Origin is scheme + host + port (RFC 6454 Section 3.2). Comparing only
+    // scheme and host would keep Authorization on a redirect to another port
+    // on the same host, which is a different origin.
+    return std.mem.eql(u8, base.scheme, parsed.scheme) and
+        std.mem.eql(u8, base.host, parsed.host) and
+        base.effectivePort() == parsed.effectivePort();
 }
 
 fn stripAuth(hdrs: []Header) void {
