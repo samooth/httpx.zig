@@ -854,17 +854,39 @@ pub const Client = struct {
         // Headers: support both []const Header and struct literal
         if (@hasField(@TypeOf(opts), "headers")) {
             const H = @TypeOf(opts.headers);
-            // A slice and a pointer-to-array (`&.{ ... }`) are both natural
-            // spellings of a header list. Accepting only the slice silently
-            // dropped every header -- including Authorization -- when the
-            // caller passed a pointer to an array literal.
-            if (comptime @typeInfo(H) == .pointer and
-                (@typeInfo(H).pointer.size == .slice or
-                    (@typeInfo(H).pointer.size == .one and @typeInfo(@typeInfo(H).pointer.child) == .array)))
+            // A slice, a pointer to an array and a pointer to a tuple are all
+            // natural spellings of a header list (`&.{}` is a *tuple*, not an
+            // array). Accepting only the slice silently dropped every header
+            // -- including Authorization -- for the others.
+            const AddHeader = struct {
+                fn add(
+                    list: *std.ArrayList(req.Header),
+                    alloc: Allocator,
+                    h: anytype,
+                    hasContentType: *bool,
+                ) !void {
+                    if (std.ascii.eqlIgnoreCase(h.name, "content-type")) hasContentType.* = true;
+                    try list.append(alloc, .{ .name = h.name, .value = h.value });
+                }
+            }.add;
+            if (comptime @typeInfo(H) == .pointer and @typeInfo(H).pointer.size == .slice) {
+                for (opts.headers) |h| {
+                    AddHeader(&hdrs, self.allocator, h, &userHasContentType) catch return Error.OutOfMemory;
+                }
+            } else if (comptime @typeInfo(H) == .pointer and
+                @typeInfo(H).pointer.size == .one and
+                @typeInfo(@typeInfo(H).pointer.child) == .array)
             {
                 for (opts.headers) |h| {
-                    if (std.ascii.eqlIgnoreCase(h.name, "content-type")) userHasContentType = true;
-                    hdrs.append(self.allocator, h) catch return Error.OutOfMemory;
+                    AddHeader(&hdrs, self.allocator, h, &userHasContentType) catch return Error.OutOfMemory;
+                }
+            } else if (comptime @typeInfo(H) == .pointer and
+                @typeInfo(H).pointer.size == .one and
+                @typeInfo(@typeInfo(H).pointer.child) == .@"struct" and
+                @typeInfo(@typeInfo(H).pointer.child).@"struct".is_tuple)
+            {
+                inline for (opts.headers.*) |h| {
+                    AddHeader(&hdrs, self.allocator, h, &userHasContentType) catch return Error.OutOfMemory;
                 }
             } else if (comptime @typeInfo(H) == .@"struct") {
                 inline for (compat.structFields(H)) |field| {
