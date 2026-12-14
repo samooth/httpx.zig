@@ -126,6 +126,18 @@ pub fn buildFrameHeader(out: []u8, fin: bool, opcode: Opcode, payloadLen: usize,
     return pos;
 }
 
+/// Enforces the RFC 6455 Section 5.1 masking rule for a received frame:
+/// client-to-server frames MUST be masked, server-to-client frames MUST NOT.
+/// The header parser cannot decide this alone because it does not know the
+/// role, so callers pass it in.
+pub fn checkMasking(isServer: bool, hdr: FrameHeader) Error!void {
+    if (isServer) {
+        if (!hdr.masked) return Error.ProtocolViolation;
+    } else if (hdr.masked) {
+        return Error.ProtocolViolation;
+    }
+}
+
 /// Applies XOR masking in place (client->server direction requires it).
 pub fn applyMask(data: []u8, key: [4]u8) void {
     for (data, 0..) |*b, i| {
@@ -190,4 +202,17 @@ test "extended payload lengths must use canonical WebSocket bounds" {
 
     var highBit64 = [_]u8{ 0x82, 127, 0x80, 0, 0, 0, 0, 0, 0, 0 };
     try std.testing.expectError(Error.ProtocolViolation, parseFrameHeader(&highBit64));
+}
+
+test "masking rules are role-dependent" {
+    // Client->server frames must be masked.
+    const masked = FrameHeader{ .fin = true, .opcode = .text, .masked = true, .payloadLen = 0, .maskKey = .{ 0, 0, 0, 0 } };
+    const unmasked = FrameHeader{ .fin = true, .opcode = .text, .masked = false, .payloadLen = 0 };
+
+    try checkMasking(true, masked); // server accepts masked
+    try std.testing.expectError(Error.ProtocolViolation, checkMasking(true, unmasked));
+
+    // Server->client frames must not be masked.
+    try checkMasking(false, unmasked); // client accepts unmasked
+    try std.testing.expectError(Error.ProtocolViolation, checkMasking(false, masked));
 }
