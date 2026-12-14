@@ -340,9 +340,9 @@ pub const Driver = struct {
                     const shared = d.engine.sharedSecret32() orelse return connMod.Error.TlsDriverFailed;
                     const chSh = d.engine.transcript.finish();
                     const hs = if (d.engine.resumptionPsk) |psk|
-                        qtls.handshakeKeysWithEarly(qtls.earlySecret(psk), shared, chSh)
+                        qtls.handshakeKeysWithEarly(qtls.earlySecret(psk), shared, chSh, conn.version)
                     else
-                        qtls.handshakeKeys(shared, chSh);
+                        qtls.handshakeKeys(shared, chSh, conn.version);
                     d.hsSecret = hs.hsSecret;
                     try conn.installKeys(.handshake, hs.keys.txSecret, hs.keys.rxSecret);
                     conn.discardInitialKeys();
@@ -408,7 +408,7 @@ pub const Driver = struct {
                     }
                     const hsSecret = d.hsSecret orelse return connMod.Error.TlsDriverFailed;
                     const chSf = d.engine.transcript.finish();
-                    const ap = qtls.applicationKeys(hsSecret, chSf);
+                    const ap = qtls.applicationKeys(hsSecret, chSf, conn.version);
                     try conn.installKeys(.application, ap.keys.txSecret, ap.keys.rxSecret);
                     // Our Finished completes the client flight.
                     const fin = d.engine.produceClientFinished() catch
@@ -546,9 +546,9 @@ pub const Driver = struct {
 
         const shared = d.engine.sharedSecret32() orelse return connMod.Error.TlsDriverFailed;
         const hs = if (d.engine.resumptionPsk) |psk|
-            qtls.handshakeKeysWithEarly(qtls.earlySecret(psk), shared, flight.hsHash)
+            qtls.handshakeKeysWithEarly(qtls.earlySecret(psk), shared, flight.hsHash, conn.version)
         else
-            qtls.handshakeKeys(shared, flight.hsHash);
+            qtls.handshakeKeys(shared, flight.hsHash, conn.version);
         // LevelKeys are client-oriented (tx = client); mirror them.
         try conn.installKeys(.handshake, hs.keys.rxSecret, hs.keys.txSecret);
 
@@ -563,7 +563,7 @@ pub const Driver = struct {
         try sendQueued(conn, .handshake, nowMs);
 
         const chSf = flight.sfHash;
-        const ap = qtls.applicationKeys(hs.hsSecret, chSf);
+        const ap = qtls.applicationKeys(hs.hsSecret, chSf, conn.version);
         try conn.installKeys(.application, ap.keys.rxSecret, ap.keys.txSecret);
 
         // Consume the hello only after its last use above: `incoming` is

@@ -542,6 +542,43 @@ fn aioquicAvailable(io: std.Io) bool {
     };
 }
 
+test "interop: aioquic completes an HTTP/3 request over QUIC version 2" {
+    if (skipUnlessInterop()) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    if (!aioquicAvailable(io)) return error.SkipZigTest;
+
+    var h = try Harness.startHttp3(a, io);
+    defer h.stop(a);
+
+    const scriptPath = ".httpx-interop-aioquic-v2.py";
+    {
+        var f = try std.Io.Dir.cwd().createFile(io, scriptPath, .{});
+        defer f.close(io);
+        try f.writeStreamingAll(io, aioquicClient);
+    }
+    defer std.Io.Dir.cwd().deleteFile(io, scriptPath) catch {};
+
+    const portStr = try std.fmt.allocPrint(a, "{d}", .{h.port});
+    defer a.free(portStr);
+
+    // The client offers version 2 only, so the handshake runs on version 2 and
+    // the server has no fallback. This is the test that would have caught the
+    // version 2 keys being derived with the version 1 labels: that bug agreed
+    // perfectly between two copies of this code and only disagreed with the
+    // specification, so nothing else here could see it.
+    const out = try runClient(a, io, &.{ "python3", scriptPath, portStr, "/ping", "v2" }, null);
+    defer a.free(out);
+    if (std.mem.indexOf(u8, out, "RESULT ok") == null) {
+        std.debug.print("\n---AIOQUIC-V2-OUTPUT---\n{s}\n---END---\n", .{out});
+    }
+
+    try std.testing.expect(std.mem.indexOf(u8, out, "HANDSHAKE completed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "STATUS 200") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "httpx-interop-ok") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "RESULT ok") != null);
+}
+
 test "interop: aioquic completes an HTTP/3 request against us" {
     if (skipUnlessInterop()) return error.SkipZigTest;
     const a = std.testing.allocator;

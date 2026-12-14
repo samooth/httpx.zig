@@ -505,8 +505,11 @@ pub const Connection = struct {
         rxSecret: [32]u8,
     ) !void {
         const sp = &self.spaces[@intFromEnum(kind)];
-        sp.keysTx = crypto.deriveProtectionKeys(txSecret);
-        sp.keysRx = crypto.deriveProtectionKeys(rxSecret);
+        // The version selects the HKDF labels (RFC 9369 section 3.3.2).
+        // `deriveProtectionKeys` defaults to version 1, so on a version 2
+        // connection this produced keys no peer can read.
+        sp.keysTx = crypto.deriveProtectionKeysForVersion(txSecret, self.version);
+        sp.keysRx = crypto.deriveProtectionKeysForVersion(rxSecret, self.version);
         sp.txSecret = txSecret;
         sp.rxSecret = rxSecret;
         sp.txKeyPhase = false;
@@ -587,7 +590,7 @@ pub const Connection = struct {
     }
 
     pub fn installZeroRttKeys(self: *Connection, secret: [32]u8, isTx: bool) void {
-        const keys = crypto.deriveProtectionKeys(secret);
+        const keys = crypto.deriveProtectionKeysForVersion(secret, self.version);
         if (isTx) {
             self.zeroRttKeysTx = keys;
         } else {
@@ -844,7 +847,11 @@ pub const Connection = struct {
         const hdrLen = if (isZeroRtt)
             packetMod.writeLongHeader(buf[0..], .{
                 .type = .zeroRtt,
-                .version = 0x00000001,
+                // The version in a long header is the one in use, not a constant. Writing v1
+                // here made a version 2 connection send version 1 headers: our parser reads
+                // the version off the wire, our writer never put it there, and two copies
+                // of this code agreed -- so every test passed and a real peer did not.
+                .version = self.version,
                 .dcid = self.dcid[0..self.dcidLen],
                 .scid = self.scid[0..self.scidLen],
                 .token = "",
@@ -860,7 +867,11 @@ pub const Connection = struct {
         else
             packetMod.writeLongHeader(buf[0..], .{
                 .type = if (kind == .initial) .initial else .handshake,
-                .version = 0x00000001,
+                // The version in a long header is the one in use, not a constant. Writing v1
+                // here made a version 2 connection send version 1 headers: our parser reads
+                // the version off the wire, our writer never put it there, and two copies
+                // of this code agreed -- so every test passed and a real peer did not.
+                .version = self.version,
                 .dcid = self.dcid[0..self.dcidLen],
                 .scid = self.scid[0..self.scidLen],
                 .token = "",
@@ -2417,7 +2428,7 @@ const TlsHandshakeDriver = struct {
         const shared = d.engine.sharedSecret32() orelse return Error.TlsDriverFailed;
         d.shared = shared;
         const chSh = hashConcat(&.{ chMsg, flight.serverHello });
-        const hs = qtls.handshakeKeys(shared, chSh);
+        const hs = qtls.handshakeKeys(shared, chSh, conn.version);
         d.hsSecret = hs.hsSecret;
         // LevelKeys secrets are client-oriented (tx = client); mirror them.
         try conn.installKeys(.handshake, hs.keys.rxSecret, hs.keys.txSecret);
@@ -2434,7 +2445,7 @@ const TlsHandshakeDriver = struct {
         try sendQueued(conn, .handshake, nowMs);
 
         const chSf = hashConcat(&.{ chMsg, d.flight.items });
-        const ap = qtls.applicationKeys(hs.hsSecret, chSf);
+        const ap = qtls.applicationKeys(hs.hsSecret, chSf, conn.version);
         try conn.installKeys(.application, ap.keys.rxSecret, ap.keys.txSecret);
 
         // Loopback simplification (documented): an authentic ClientHello
@@ -2461,7 +2472,7 @@ const TlsHandshakeDriver = struct {
                     const shared = d.engine.sharedSecret32() orelse return Error.TlsDriverFailed;
                     d.shared = shared;
                     const chSh = hashConcat(&.{ d.flight.items, rec.msg });
-                    const hs = qtls.handshakeKeys(shared, chSh);
+                    const hs = qtls.handshakeKeys(shared, chSh, conn.version);
                     d.hsSecret = hs.hsSecret;
                     try conn.installKeys(.handshake, hs.keys.txSecret, hs.keys.rxSecret);
                     conn.discardInitialKeys();
@@ -2481,7 +2492,7 @@ const TlsHandshakeDriver = struct {
                     d.engine.processFinished(rec.msg) catch return Error.TlsDriverFailed;
                     const hsSecret = d.hsSecret orelse return Error.TlsDriverFailed;
                     const chSf = hashConcat(&.{ d.flight.items, d.peerFlight.items });
-                    const ap = qtls.applicationKeys(hsSecret, chSf);
+                    const ap = qtls.applicationKeys(hsSecret, chSf, conn.version);
                     try conn.installKeys(.application, ap.keys.txSecret, ap.keys.rxSecret);
                 },
                 else => return Error.ProtocolViolation,
@@ -3414,6 +3425,39 @@ test "replay aioquic client initial" {
     // delivered. A decryption failure would deliver nothing and fail here.
     try std.testing.expect(tlsctx.crypto_seen > 0);
     try std.testing.expectEqual(@as(usize, 452), tlsctx.crypto_seen);
+}
+
+test "replay aioquic version 2 client initial" {
+    // Same shape as the version 1 replay above, but the capture is a version 2
+    // Initial (RFC 9369): the salt and the key labels differ from v1, so
+    // decryption only succeeds if the version is threaded all the way into
+    // Initial key derivation. A v1-only implementation authenticates nothing
+    // here, which is the point of keeping this fixture.
+    const a = std.testing.allocator;
+    var nctx = @import("../../sockets/tcp.zig").IoContext.init(a) catch return;
+    defer nctx.deinit();
+
+    const bytes = @embedFile("testdata/aioquic_v2_initial.bin");
+
+    const parsed = packetMod.parseLongHeader(bytes) catch |e| {
+        std.debug.print("REPLAY v2 parse-err {s}\n", .{@errorName(e)});
+        return error.ReplayFailed;
+    };
+    try std.testing.expectEqual(@as(u32, 0x6B3343CF), parsed.header.version);
+
+    var srv = try Connection.init(a, nctx.io, .server, .{});
+    defer srv.deinit();
+    try srv.acceptInitial(parsed.header.dcid, parsed.header.scid, parsed.header.version);
+
+    var tlsctx = ReplayTlsCtx{};
+    srv.tls = .{ .ctx = &tlsctx, .start = ReplayTlsCtx.start, .onData = ReplayTlsCtx.onData };
+
+    srv.receiveDatagram(bytes, 100) catch |e| {
+        std.debug.print("REPLAY v2 stopped with {s} after {d} CRYPTO bytes\n", .{ @errorName(e), tlsctx.crypto_seen });
+    };
+
+    // Authenticated and delivered: a wrong-version key derivation delivers 0.
+    try std.testing.expect(tlsctx.crypto_seen > 0);
 }
 
 test "key update rotates 1-RTT keys and the peer follows the phase" {
@@ -4658,4 +4702,80 @@ test "previous-phase keys are expired by the receive path, not only on demand" {
         try srv.receiveDatagram(out, 111);
     }
     try std.testing.expect(sp.keysRxPrev == null);
+}
+
+test "long headers carry the version in use, not a constant" {
+    // The writer used to hardcode version 1 while the parser read the version
+    // off the wire. Both ends of a self-test therefore agreed, and a peer that
+    // had actually negotiated version 2 received version 1 headers and
+    // dropped every Handshake packet. Found by running against aioquic with
+    // version 2 only.
+    const a = std.testing.allocator;
+    var cli = try Connection.init(a, std.Io.Threaded.global_single_threaded.io(), .client, .{});
+    defer cli.deinit();
+
+    for ([_]u32{ 0x00000001, 0x6B3343CF }) |version| {
+        cli.version = version;
+        try cli.installInitialKeys();
+
+        var payload: std.ArrayList(u8) = .empty;
+        defer payload.deinit(a);
+        frames.encode(&payload, a, .{ .ping = {} }) catch return;
+        try cli.packetize(.initial, &payload, 100);
+        const out = try cli.takeOutput(a);
+        defer a.free(out);
+
+        try std.testing.expectEqual(version, std.mem.readInt(u32, out[1..5], .big));
+
+        // And the type bits have to come from the same version's table, or a
+        // parser on the other end reads the packet as the wrong type.
+        const parsed = try packetMod.parseLongHeader(out);
+        try std.testing.expectEqual(packetMod.LongType.initial, parsed.header.type);
+        try std.testing.expectEqual(version, parsed.header.version);
+
+        // The 0-RTT branch of the same header is a separate call site with its
+        // own version field, and it was wrong in the same way. Reverting the
+        // Initial one alone is caught here; reverting this one was not, until
+        // this case existed.
+        payload.clearRetainingCapacity();
+        frames.encode(&payload, a, .{ .ping = {} }) catch return;
+        cli.installZeroRttKeys(@splat(0x5C), true);
+        const sp0 = &cli.spaces[2];
+        sp0.keysTx = null; // 0-RTT is chosen exactly when 1-RTT keys are absent
+        try cli.packetize(.application, &payload, 100);
+        const zrtt = try cli.takeOutput(a);
+        defer a.free(zrtt);
+        try std.testing.expectEqual(version, std.mem.readInt(u32, zrtt[1..5], .big));
+        const zrttParsed = try packetMod.parseLongHeader(zrtt);
+        try std.testing.expectEqual(packetMod.LongType.zeroRtt, zrttParsed.header.type);
+        try std.testing.expectEqual(version, zrttParsed.header.version);
+
+        // Restore 1-RTT keys so the next iteration starts clean.
+        try cli.installKeys(.application, @splat(0xA1), @splat(0xA1));
+    }
+}
+
+test "installed keys follow the negotiated version's labels" {
+    // Handshake and 1-RTT keys were derived with the version 1 labels on every
+    // connection, because the wrapper they called defaults to version 1. On a
+    // version 2 connection that is a correct secret and keys no peer can read.
+    // The version 1 and version 2 derivations must differ, and the version we
+    // install must be the one in use.
+    const a = std.testing.allocator;
+    var cli = try Connection.init(a, std.Io.Threaded.global_single_threaded.io(), .client, .{});
+    defer cli.deinit();
+
+    const secret: [32]u8 = @splat(0xA1);
+    const v1 = crypto.deriveProtectionKeysForVersion(secret, 0x00000001);
+    const v2 = crypto.deriveProtectionKeysForVersion(secret, 0x6B3343CF);
+
+    cli.version = 0x00000001;
+    try cli.installKeys(.application, secret, secret);
+    try std.testing.expectEqualSlices(u8, v1.key[0..16], cli.spaces[2].keysTx.?.key[0..16]);
+
+    cli.version = 0x6B3343CF;
+    try cli.installKeys(.application, secret, secret);
+    const installed = cli.spaces[2].keysTx.?;
+    try std.testing.expectEqualSlices(u8, v2.key[0..16], installed.key[0..16]);
+    try std.testing.expect(!std.mem.eql(u8, v1.key[0..16], installed.key[0..16]));
 }

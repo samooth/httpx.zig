@@ -177,31 +177,48 @@ fn deriveProtectionKeysWithPrefix(
 
 /// Derives {key, iv, hp} for the negotiated 1-RTT cipher.
 pub fn deriveProtectionKeysForCipher(secret: [32]u8, cipher: Cipher) ProtectionKeys {
+    return deriveProtectionKeysForCipherVersion(secret, cipher, 0x00000001);
+}
+
+/// As `deriveProtectionKeysForCipher`, with the labels of `version`.
+///
+/// The cipher and the version are independent inputs and both are needed: the
+/// cipher sets the key and header-protection lengths, the version sets the
+/// HKDF labels (RFC 9369 section 3.3.2). A version 2 connection negotiated
+/// ChaCha20-Poly1305 needs the 32-byte lengths and the "quicv2" labels together.
+pub fn deriveProtectionKeysForCipherVersion(secret: [32]u8, cipher: Cipher, version: u32) ProtectionKeys {
+    return switch (version) {
+        0x6B3343CF => deriveProtectionKeysForCipherPrefix(secret, cipher, "quicv2"),
+        else => deriveProtectionKeysForCipherPrefix(secret, cipher, "quic"),
+    };
+}
+
+fn deriveProtectionKeysForCipherPrefix(secret: [32]u8, cipher: Cipher, comptime prefix: []const u8) ProtectionKeys {
     var pk: ProtectionKeys = .{ .iv = undefined, .hp = undefined, .cipher = cipher };
     switch (cipher) {
         .aes128Gcm => {
             pk.keyLen = 16;
             pk.hpLen = 16;
-            hkdfExpandLabel(secret, "quic key", pk.key[0..16]);
+            hkdfExpandLabel(secret, prefix ++ " key", pk.key[0..16]);
             @memset(pk.key[16..], 0);
-            hkdfExpandLabel(secret, "quic hp", pk.hp[0..16]);
+            hkdfExpandLabel(secret, prefix ++ " hp", pk.hp[0..16]);
             @memset(pk.hp[16..], 0);
         },
         .aes256Gcm => {
             pk.keyLen = 32;
             pk.hpLen = 16;
-            hkdfExpandLabel(secret, "quic key", pk.key[0..32]);
-            hkdfExpandLabel(secret, "quic hp", pk.hp[0..16]);
+            hkdfExpandLabel(secret, prefix ++ " key", pk.key[0..32]);
+            hkdfExpandLabel(secret, prefix ++ " hp", pk.hp[0..16]);
             @memset(pk.hp[16..], 0);
         },
         .chacha20Poly1305 => {
             pk.keyLen = 32;
             pk.hpLen = 32;
-            hkdfExpandLabel(secret, "quic key", pk.key[0..32]);
-            hkdfExpandLabel(secret, "quic hp", pk.hp[0..32]);
+            hkdfExpandLabel(secret, prefix ++ " key", pk.key[0..32]);
+            hkdfExpandLabel(secret, prefix ++ " hp", pk.hp[0..32]);
         },
     }
-    hkdfExpandLabel(secret, "quic iv", pk.iv[0..]);
+    hkdfExpandLabel(secret, prefix ++ " iv", pk.iv[0..]);
     return pk;
 }
 
