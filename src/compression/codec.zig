@@ -178,18 +178,6 @@ pub fn compress(allocator: Allocator, encoding: Encoding, data: []const u8) ![]u
     }
 }
 
-fn flateDecompressImpl(allocator: Allocator, container: flate.Container, data: []const u8) ![]u8 {
-    var inReader = std.Io.Reader.fixed(data);
-    const window = try allocator.alloc(u8, flate.max_window_len);
-    defer allocator.free(window);
-
-    var decomp = flate.Decompress.init(&inReader, container, window);
-    var out = std.ArrayList(u8).empty;
-    errdefer out.deinit(allocator);
-    decomp.reader.appendRemainingUnlimited(allocator, &out) catch return Error.CorruptData;
-    return out.toOwnedSlice(allocator);
-}
-
 fn flateCompress(allocator: Allocator, gzipContainer: bool, data: []const u8) ![]u8 {
     const initialCapacity = std.math.add(usize, data.len, 64) catch return Error.OutOfMemory;
     var output = std.Io.Writer.Allocating.initCapacity(allocator, initialCapacity) catch
@@ -207,10 +195,6 @@ fn flateCompress(allocator: Allocator, gzipContainer: bool, data: []const u8) ![
     compressor.writer.writeAll(data) catch return Error.CorruptData;
     flate.Compress.finish(&compressor) catch return Error.CorruptData;
     return output.toOwnedSlice() catch return Error.OutOfMemory;
-}
-
-fn flateDecompress(allocator: Allocator, isGzip: bool, data: []const u8) ![]u8 {
-    return flateDecompressImpl(allocator, if (isGzip) .gzip else .zlib, data);
 }
 
 /// Decompresses with the given encoding (bounded by MAX_DECOMPRESSED_SIZE).
