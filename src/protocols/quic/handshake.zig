@@ -1077,6 +1077,68 @@ test "live QUIC 0-RTT resumption over real udp loopback sends early data and est
         try std.testing.expect(srvConn.earlyDataAccepted);
         try std.testing.expect(cliConn.earlyDataAccepted);
     }
+    // 3. Replay: the same ticket and early data again must be refused.
+    // Resumption itself may still proceed; only 0-RTT is rejected.
+    {
+        var cliConn = try connMod.Connection.init(a, std.Io.Threaded.global_single_threaded.io(), .client, .{});
+        defer cliConn.deinit();
+        var srvConn = try connMod.Connection.init(a, std.Io.Threaded.global_single_threaded.io(), .server, .{});
+        defer srvConn.deinit();
+
+        var cliEp = try transportMod.Endpoint.init(a, ctx.io, cliConn, .{});
+        defer cliEp.deinit();
+        var srvEp = try transportMod.Endpoint.init(a, ctx.io, srvConn, .{});
+        defer srvEp.deinit();
+        const sport = srvEp.localPort();
+
+        var cliDrv = Driver.initClient(std.Io.Threaded.global_single_threaded.io(), a, .{
+            .host = "127.0.0.1",
+            .caPem = hsTestCertPem,
+            .session = &savedSession,
+            .earlyData = true,
+        });
+        defer cliDrv.deinit();
+
+        var srvDrv = Driver.initServer(std.Io.Threaded.global_single_threaded.io(), a, .{
+            .certChainPem = hsTestCertPem,
+            .privateKeyPem = hsTestKeyPem,
+            .ticketKeys = tk,
+            .maxEarlyData = 0xFFFFFFFF,
+            .replayCache = &replayCache,
+        });
+        defer srvDrv.deinit();
+
+        cliConn.tls = .{ .ctx = &cliDrv, .start = Driver.clientStart, .onData = Driver.onData };
+        srvConn.tls = .{ .ctx = &srvDrv, .start = Driver.clientStart, .onData = Driver.onData };
+
+        var cliPump: transportMod.Pump = undefined;
+        try cliPump.start(&cliEp, a);
+        defer cliPump.stop();
+        var srvPump: transportMod.Pump = undefined;
+        try srvPump.start(&srvEp, a);
+        defer srvPump.stop();
+
+        const dest = std.Io.net.IpAddress.parseIp4("127.0.0.1", sport) catch unreachable;
+
+        // Drive both to completion with 0-RTT early data sent on stream 0
+        try performHandshakeWithEarlyData(
+            &cliEp,
+            &cliPump,
+            &cliDrv,
+            &srvEp,
+            &srvPump,
+            &srvDrv,
+            dest,
+            15_000,
+            .{ .sid = 0, .data = "0-rtt-early-payload" },
+        );
+        try std.testing.expectEqual(connMod.State.established, cliConn.state);
+        try std.testing.expectEqual(connMod.State.established, srvConn.state);
+        // Anti-replay: the handshake completes, but the early data is not
+        // accepted a second time.
+        try std.testing.expect(!srvConn.earlyDataAccepted);
+        try std.testing.expect(!cliConn.earlyDataAccepted);
+    }
 }
 
 test "our transport parameters carry Version Information" {
