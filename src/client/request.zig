@@ -731,6 +731,12 @@ pub fn request(a: Allocator, io: std.Io, req: Request) Error!Response {
 
     var redirects: u8 = 0;
     var method = req.method;
+    // Credentials and cookies are mutable state: a cross-origin redirect
+    // must be able to drop them, and `req` itself is immutable.
+    var headers = req.headers;
+    var cookie = req.cookie;
+    var basicAuth = req.basicAuth;
+    var bearerAuth = req.bearerAuth;
 
     while (true) {
         const u = uriMod.parse(currentUrl) catch return Error.InvalidUrl;
@@ -759,7 +765,7 @@ pub fn request(a: Allocator, io: std.Io, req: Request) Error!Response {
         };
         const bodyOut: ?[]const u8 = if (hasBody) req.body else null;
 
-        const extra = try headerLinesWithAuth(a, req.headers, ct, req.cookie, req.basicAuth, req.bearerAuth);
+        const extra = try headerLinesWithAuth(a, headers, ct, cookie, basicAuth, bearerAuth);
         defer {
             for (extra) |l| a.free(l);
             a.free(extra);
@@ -824,7 +830,7 @@ pub fn request(a: Allocator, io: std.Io, req: Request) Error!Response {
             if (req.pool) |p| {
                 if (p.acquireH2(hostCopy[0..hl], port, isTls)) |pc| {
                     const scheme: []const u8 = if (isTls) "https" else "http";
-                    const resp = h2DoRequest(a, pc, method.toString(), target, req.headers, scheme, hostCopy[0..hl]) catch |e| {
+                    const resp = h2DoRequest(a, pc, method.toString(), target, headers, scheme, hostCopy[0..hl]) catch |e| {
                         pc.deinit();
                         return e;
                     };
@@ -1118,7 +1124,7 @@ pub fn request(a: Allocator, io: std.Io, req: Request) Error!Response {
                 // wrapTls already closed the socket and freed the box.
                 return Error.ProtocolViolation;
             };
-            const resp = h2DoRequest(a, pc, method.toString(), target, req.headers, "https", hostCopy[0..hl]) catch |e| {
+            const resp = h2DoRequest(a, pc, method.toString(), target, headers, "https", hostCopy[0..hl]) catch |e| {
                 pc.deinit();
                 return e;
             };
@@ -1147,7 +1153,7 @@ pub fn request(a: Allocator, io: std.Io, req: Request) Error!Response {
                 tcpSock.close();
                 return Error.ProtocolViolation;
             };
-            const resp = h2DoRequest(a, pc, method.toString(), target, req.headers, "http", hostCopy[0..hl]) catch |e| {
+            const resp = h2DoRequest(a, pc, method.toString(), target, headers, "http", hostCopy[0..hl]) catch |e| {
                 pc.deinit();
                 return e;
             };
@@ -1243,7 +1249,12 @@ pub fn request(a: Allocator, io: std.Io, req: Request) Error!Response {
             a.free(currentUrl);
             currentUrl = next;
 
-            if (!wasSameOrigin) stripAuth(@constCast(req.headers));
+            if (!wasSameOrigin) {
+                headers = stripAuth(@constCast(headers));
+                cookie = null;
+                basicAuth = null;
+                bearerAuth = null;
+            }
 
             if (resp.status == 301 or resp.status == 302 or resp.status == 303) method = .GET;
             resp.deinit();
@@ -1506,10 +1517,17 @@ fn sameOrigin(base: *const uriMod.Uri, location: []const u8) bool {
         base.effectivePort() == parsed.effectivePort();
 }
 
-fn stripAuth(hdrs: []Header) void {
-    for (hdrs) |*h| {
-        if (std.ascii.eqlIgnoreCase(h.name, "Authorization")) h.value = "";
+/// Drops Authorization headers in place and returns the shortened list:
+/// a cross-origin redirect must not carry the credential at all (an empty
+/// value would still be a header the peer sees).
+fn stripAuth(hdrs: []Header) []Header {
+    var w: usize = 0;
+    for (hdrs) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "Authorization")) continue;
+        hdrs[w] = h;
+        w += 1;
     }
+    return hdrs[0..w];
 }
 
 /// Resolves Location against the previous URL (RFC 3986 Section 5),
