@@ -205,6 +205,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "spa-fallback", .path = "examples/spaFallback.zig" },
         .{ .name = "websocket-server", .path = "examples/websocketServer.zig" },
         .{ .name = "sse-server", .path = "examples/sseServer.zig" },
+        .{ .name = "sse-stream", .path = "examples/sseStream.zig" },
         .{ .name = "session-server", .path = "examples/sessionServer.zig" },
         .{ .name = "metrics-server", .path = "examples/metricsServer.zig" },
         .{ .name = "interceptor-example", .path = "examples/interceptorExample.zig" },

@@ -457,6 +457,16 @@ pub const Context = struct {
     }
 };
 
+/// Produces a response body incrementally.
+///
+/// The writer is backed by the connection: `write`/`writeAll` apply
+/// backpressure (they block while the socket does), and `flush` pushes
+/// buffered bytes to the wire. Returning an error aborts the response: the
+/// transport stops writing, does not send the terminating chunk, and closes
+/// the connection. A write after the peer disconnected surfaces as
+/// `error.WriteFailed` here.
+pub const StreamFn = *const fn (writer: *std.Io.Writer) anyerror!void;
+
 pub const Response = struct {
     status: u16 = 200,
     body: []const u8 = "",
@@ -464,6 +474,16 @@ pub const Response = struct {
     contentType: ?[]const u8 = null,
     /// Additional headers; borrowed from ctx-scratch or static data.
     headers: []const Header = &.{},
+    /// When set, `body` is ignored and the transport sends the head first,
+    /// then calls this to produce the body incrementally (HTTP/1.1 uses
+    /// `Transfer-Encoding: chunked`; HTTP/1.0 closes the connection at the
+    /// end). Implemented by the HTTP/1 server transport; other transports
+    /// currently ignore it and send `body`.
+    ///
+    /// The callback runs while the request arena is alive, so it may use data
+    /// owned by the handler. It runs on the connection's serving thread: one
+    /// stream per connection, never concurrently with itself.
+    stream: ?StreamFn = null,
 
     pub fn html(content: []const u8) Response {
         return .{

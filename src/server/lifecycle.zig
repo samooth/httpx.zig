@@ -23,6 +23,7 @@ const routerMod = @import("../web/router/router.zig");
 const Router = routerMod.Router;
 const Context = routerMod.Context;
 const Response = routerMod.Response;
+const StreamFn = routerMod.StreamFn;
 const Method = @import("../common/method.zig").Method;
 const docs = @import("../web/docs/docs.zig");
 const httpVersion = @import("../common/httpVersion.zig");
@@ -1572,6 +1573,10 @@ pub const Server = struct {
         };
         const res: Response = self.router.dispatch(&ctx);
 
+        // A streamed body has no Content-Length and may be cut short by an
+        // error, so the connection is not reused afterwards.
+        if (res.stream != null and !isHead and res.status != 204 and res.status != 304) clientClose = true;
+
         const bytesOut = writeResponse(conn, arena, reqHead.minorVersion, res, isHead, if (clientClose) "close" else "keep-alive", ctx.header("Accept-Encoding")) catch {
             self.metricsRegistry.recordError();
             return false;
@@ -1599,6 +1604,11 @@ pub const Server = struct {
     }
 
     fn writeResponse(conn: StreamConn, arena: Allocator, minor: u8, res: Response, isHead: bool, connHdr: []const u8, acceptEncoding: ?[]const u8) !usize {
+        if (res.stream) |produce| {
+            if (!isHead and res.status != 204 and res.status != 304) {
+                return writeStreamingResponse(conn, arena, minor, res, produce, connHdr);
+            }
+        }
         // connHdr selects the Connection header emitted ("" -> legacy close).
         var lines: std.ArrayList([]const u8) = .empty;
         defer lines.deinit(arena);
@@ -1660,6 +1670,125 @@ pub const Server = struct {
         try conn.writeAll(raw);
         return raw.len;
     }
+
+    /// Sends `res` head, then drives `produce` against a writer that writes
+    /// straight to the connection (chunk-framed on HTTP/1.1).
+    ///
+    /// Framing: HTTP/1.1 gets `Transfer-Encoding: chunked` and a terminating
+    /// zero chunk on success; HTTP/1.0 has no chunked encoding, so the body is
+    /// delimited by closing the connection. Either way the connection is not
+    /// reused: `serveOneRequestBuffered` marks it for close.
+    ///
+    /// A producer error aborts the response without the terminator, so a
+    /// truncated stream is distinguishable from a complete one.
+    fn writeStreamingResponse(
+        conn: StreamConn,
+        arena: Allocator,
+        minor: u8,
+        res: Response,
+        produce: StreamFn,
+        connHdr: []const u8,
+    ) !usize {
+        const reason: []const u8 = if (writerMod.reasonPhrase(res.status).len > 0)
+            writerMod.reasonPhrase(res.status)
+        else
+            reasonFor(res.status);
+
+        var headBytes: std.ArrayList(u8) = .empty;
+        defer headBytes.deinit(arena);
+        const statusLine = std.fmt.allocPrint(arena, "HTTP/1.{d} {d} {s}\r\n", .{ minor, res.status, reason }) catch return 0;
+        headBytes.appendSlice(arena, statusLine) catch return 0;
+        if (res.contentType) |ct| {
+            headBytes.appendSlice(arena, std.fmt.allocPrint(arena, "Content-Type: {s}\r\n", .{ct}) catch return 0) catch return 0;
+        }
+        for (res.headers) |h| {
+            headBytes.appendSlice(arena, std.fmt.allocPrint(arena, "{s}: {s}\r\n", .{ h.name, h.value }) catch return 0) catch return 0;
+        }
+        headBytes.appendSlice(arena, if (connHdr.len > 0)
+            (std.fmt.allocPrint(arena, "Connection: {s}\r\n", .{connHdr}) catch return 0)
+        else
+            "Connection: close\r\n") catch return 0;
+        // No compression: a streamed body would need a stateful encoder.
+        const chunked = minor >= 1;
+        if (chunked) headBytes.appendSlice(arena, "Transfer-Encoding: chunked\r\n") catch return 0;
+        headBytes.appendSlice(arena, "\r\n") catch return 0;
+
+        try conn.writeAll(headBytes.items);
+
+        var sink = StreamSink{ .conn = conn, .chunked = chunked };
+        sink.writer = .{ .vtable = &StreamSink.vtable, .buffer = &sink.buf };
+
+        produce(&sink.writer) catch |err| {
+            // The producer already saw error.WriteFailed when the peer went
+            // away. Do not terminate the stream: the response is truncated.
+            return err;
+        };
+        try sink.writer.flush();
+        if (chunked) try conn.writeAll("0\r\n\r\n");
+        return headBytes.items.len + sink.bytes + (if (chunked) @as(usize, 5) else 0);
+    }
+
+    /// `std.Io.Writer` over the connection. On HTTP/1.1 every write is
+    /// chunk-framed; on HTTP/1.0 bytes go out raw and the closing connection
+    /// delimits the body. `writeAll` blocks on the socket, which is the
+    /// backpressure the producer feels.
+    const StreamSink = struct {
+        conn: StreamConn,
+        chunked: bool,
+        bytes: usize = 0,
+        io_failed: bool = false,
+        writer: std.Io.Writer = undefined,
+        buf: [1024]u8 = undefined,
+
+        const vtable: std.Io.Writer.VTable = .{ .drain = drain };
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *StreamSink = @alignCast(@fieldParentPtr("writer", w));
+            if (w.end > 0) {
+                self.emit(w.buffer[0..w.end]) catch return error.WriteFailed;
+                w.end = 0;
+            }
+            if (data.len == 0) return 0;
+            var consumed: usize = 0;
+            for (data[0 .. data.len - 1]) |slice| {
+                if (slice.len == 0) continue;
+                self.emit(slice) catch return error.WriteFailed;
+                consumed += slice.len;
+            }
+            const last = data[data.len - 1];
+            var i: usize = 0;
+            while (i < splat and last.len > 0) : (i += 1) {
+                self.emit(last) catch return error.WriteFailed;
+                consumed += last.len;
+            }
+            return consumed;
+        }
+
+        fn emit(self: *StreamSink, bytes: []const u8) !void {
+            if (self.chunked) {
+                var hdr: [18]u8 = undefined;
+                const h = std.fmt.bufPrint(&hdr, "{x}\r\n", .{bytes.len}) catch unreachable;
+                self.conn.writeAll(h) catch {
+                    self.io_failed = true;
+                    return error.WriteFailed;
+                };
+                self.conn.writeAll(bytes) catch {
+                    self.io_failed = true;
+                    return error.WriteFailed;
+                };
+                self.conn.writeAll("\r\n") catch {
+                    self.io_failed = true;
+                    return error.WriteFailed;
+                };
+            } else {
+                self.conn.writeAll(bytes) catch {
+                    self.io_failed = true;
+                    return error.WriteFailed;
+                };
+            }
+            self.bytes += bytes.len;
+        }
+    };
 
     fn sendSimpleError(conn: StreamConn, status: u16, text: []const u8) !usize {
         var buf: [256]u8 = undefined;
@@ -2573,4 +2702,114 @@ test "security: server decodes chunked request bodies" {
         if (std.mem.indexOf(u8, buf[0..total], "hello world") != null) break;
     }
     try std.testing.expect(std.mem.indexOf(u8, buf[0..total], "hello world") != null);
+}
+
+// Streaming responses: incremental delivery and peer-disconnect propagation.
+
+fn sseProducer(w: *std.Io.Writer) anyerror!void {
+    try w.writeAll("event: one\ndata: 1\n\n");
+    try w.flush();
+    try w.writeAll("event: two\ndata: 2\n\n");
+    try w.flush();
+}
+
+fn sseStreamHandler(_: *Context) anyerror!Response {
+    return .{ .status = 200, .contentType = "text/event-stream", .stream = sseProducer };
+}
+
+test "streaming response uses chunked framing and preserves order" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.get("/events", sseStreamHandler, .{});
+
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    defer client.close();
+    try client.writeAll("GET /events HTTP/1.1\r\nHost: x\r\n\r\n");
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    var buf: [2048]u8 = undefined;
+    while (true) {
+        const n = client.read(&buf) catch break;
+        if (n == 0) break;
+        try out.appendSlice(a, buf[0..n]);
+    }
+
+    const got = out.items;
+    try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+    try std.testing.expect(std.mem.indexOf(u8, got, "Content-Type: text/event-stream\r\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "Transfer-Encoding: chunked\r\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "Content-Length") == null);
+    // Order preserved.
+    const one = std.mem.indexOf(u8, got, "event: one").?;
+    const two = std.mem.indexOf(u8, got, "event: two").?;
+    try std.testing.expect(one < two);
+    // Terminating chunk present.
+    try std.testing.expect(std.mem.endsWith(u8, got, "0\r\n\r\n"));
+}
+
+var g_stream_error: std.atomic.Value(bool) = .init(false);
+
+fn failingProducer(w: *std.Io.Writer) anyerror!void {
+    const big = @as([64 * 1024]u8, @splat('x'));
+    var i: usize = 0;
+    while (i < 100) : (i += 1) {
+        w.writeAll(&big) catch |e| {
+            g_stream_error.store(true, .release);
+            return e;
+        };
+        w.flush() catch |e| {
+            g_stream_error.store(true, .release);
+            return e;
+        };
+    }
+    return error.NeverFailed;
+}
+
+fn failingStreamHandler(_: *Context) anyerror!Response {
+    return .{ .status = 200, .contentType = "application/octet-stream", .stream = failingProducer };
+}
+
+test "streaming producer sees an error when the client disconnects" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+    g_stream_error.store(false, .release);
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.get("/big", failingStreamHandler, .{});
+
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    try client.writeAll("GET /big HTTP/1.1\r\nHost: x\r\n\r\n");
+    var buf: [1024]u8 = undefined;
+    _ = client.read(&buf) catch {};
+    // Close while the producer is still writing.
+    client.close();
+
+    var waited: usize = 0;
+    while (waited < 5000 and !g_stream_error.load(.acquire)) : (waited += 1) {
+        clock.sleepMillis(1);
+    }
+    try std.testing.expect(g_stream_error.load(.acquire));
 }
