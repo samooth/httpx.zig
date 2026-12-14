@@ -241,3 +241,25 @@ jobs:
         env:
           ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
           ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+
+  # Dual-compiler check: the tree must build and pass tests on both the
+  # minimum supported Zig (0.16.0, covered by the Test job above) and the
+  # current stable (0.17.0).
+  test-zig-017:
+    name: Test (Linux, Zig 0.17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+
+      - name: Unit tests
+        run: zig build test --summary all --test-timeout 120s
+        env:
+          ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+          ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache

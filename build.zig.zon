@@ -5,24 +5,24 @@
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .zstd = .{
-            .url = "https://github.com/muhammad-fiaz/zstd.zig/archive/refs/tags/0.0.3.tar.gz",
-            .hash = "zstd-0.0.3-biH4jDimBAD0PHm3NyvoEj19M-Y3_8W0_mgNBbiUcI1a",
+            .url = "https://github.com/samooth/zstd.zig/archive/refs/tags/0.0.3-dual.1.tar.gz",
+            .hash = "zstd-0.0.3-biH4jCCqBABTfFLouu6WHlf6AVvDLo-G35Rl53VN5TFJ",
         },
         .brotli = .{
-            .url = "https://github.com/muhammad-fiaz/brotli.zig/archive/refs/tags/0.0.3.tar.gz",
-            .hash = "brotli-0.0.3-utAAyElaCQDYD5YHF9fRTrOpepnxcULV_7-2dP3ogzC-",
+            .url = "https://github.com/samooth/brotli.zig/archive/refs/tags/0.0.3-dual.1.tar.gz",
+            .hash = "brotli-0.0.3-utAAyA5eCQBa7TAB_5_7NAgGi_9vbbwwvuFtsD4E5KIx",
         },
         .env = .{
-            .url = "https://github.com/muhammad-fiaz/env.zig/archive/refs/tags/0.0.2.tar.gz",
-            .hash = "env-0.0.2-TMsAe4W0AgASsiE9dbVmd5L8xSduIybTGPONqK9AZ-_e",
+            .url = "https://github.com/samooth/env.zig/archive/refs/tags/0.0.2-dual.1.tar.gz",
+            .hash = "env-0.0.2-TMsAe_C3AgDMgYt0b0Oa9G3akzoADp4wA8Rtn2IFz4zQ",
         },
         .loaders = .{
-            .url = "https://github.com/muhammad-fiaz/loaders.zig/archive/refs/tags/0.0.6.tar.gz",
-            .hash = "loaders-0.0.6-lPpNad1mAgBBPiQ4G94Ywn7kGP21S-CxMtv7noE5lhdT",
+            .url = "https://github.com/samooth/loaders.zig/archive/refs/tags/0.0.6-dual.1.tar.gz",
+            .hash = "loaders-0.0.6-lPpNad5mAgDu8MXCUCAdtfLYtAJxHcxYfEtR-GOSvRpw",
         },
         .treesitter = .{
-            .url = "https://github.com/muhammad-fiaz/tree-sitter.zig/archive/refs/tags/0.0.1.tar.gz",
-            .hash = "treesitter-0.0.1-QlQpWG_bBgDu5W6swtL7ROwFKek4n-gWzfnWUgUB9jcC",
+            .url = "https://github.com/samooth/tree-sitter.zig/archive/refs/tags/0.0.1-dual.1.tar.gz",
+            .hash = "treesitter-0.0.1-QlQpWFjbBgD_BhcC8yWKqeurRql9FoddXqNxvcOxIY2v",
         },
     },
     .paths = .{
