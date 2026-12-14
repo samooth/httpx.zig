@@ -374,6 +374,17 @@ pub const Session = struct {
         }
     }
 
+    /// Appends a HEADERS/CONTINUATION fragment to the reassembly buffer,
+    /// bounded by the advertised header-list size. Without a bound a peer
+    /// can keep the chain open forever and grow memory frame by frame
+    /// (the CONTINUATION-flood class).
+    fn appendHeaderBlock(self: *Session, st: *Stream, block: []const u8) Error!void {
+        const pending = st.headerBlock.?.items.len;
+        const limit: usize = self.localSettings.maxHeaderListSize;
+        if (block.len > limit -| pending) return self.connError(.enhanceYourCalm);
+        st.headerBlock.?.appendSlice(self.allocator, block) catch return Error.OutOfMemory;
+    }
+
     fn handleHeadersStart(self: *Session, sid: u31, block: []const u8, endHeaders: bool, endStream: bool) Error!void {
         var st: *Stream = blk: {
             if (self.streamPtr(sid)) |existing| break :blk existing;
@@ -413,7 +424,7 @@ pub const Session = struct {
         } else {
             // Open the stream state now; END_STREAM applies at chain end.
             st.headerBlock = .empty;
-            st.headerBlock.?.appendSlice(self.allocator, block) catch return Error.OutOfMemory;
+            try self.appendHeaderBlock(st, block);
             self.continuationSid = sid;
             self.continuationStream = st;
             self.continuationEndStream = endStream;
@@ -423,7 +434,7 @@ pub const Session = struct {
     fn handleContinuation(self: *Session, sid: u31, block: []const u8, endHeaders: bool) Error!void {
         const st = self.continuationStream orelse return self.connError(.protocolError);
         if (st.id != sid) return self.connError(.protocolError);
-        st.headerBlock.?.appendSlice(self.allocator, block) catch return Error.OutOfMemory;
+        try self.appendHeaderBlock(st, block);
         if (!endHeaders) return;
 
         const endStream = self.continuationEndStream;
