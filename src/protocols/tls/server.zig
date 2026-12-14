@@ -216,6 +216,26 @@ pub const Server = struct {
             if (self.sni) |hostname| self.allocator.free(hostname);
         }
 
+        /// Sends a close_notify alert (RFC 8446 Section 6.1) so the peer
+        /// sees an orderly shutdown instead of an unexpected EOF. Best
+        /// effort: the socket may already be gone.
+        pub fn closeNotify(self: *Connection) void {
+            var alert: [2]u8 = .{
+                @intFromEnum(handshakeMod.AlertLevel.warning),
+                @intFromEnum(handshakeMod.AlertDescription.closeNotify),
+            };
+            const encoded = recordMod.encodeRecord(
+                .alert,
+                &alert,
+                self.txSeq,
+                self.appKeys.serverKeySlice(),
+                &self.appKeys.serverIv,
+                self.appKeys.cipher,
+            ) catch return;
+            self.socket.writeAll(encoded.bytes[0..encoded.len]) catch return;
+            self.txSeq +%= 1;
+        }
+
         /// Encrypt and send application data.
         pub fn writeAll(self: *Connection, plaintext: []const u8) Error!void {
             var offset: usize = 0;

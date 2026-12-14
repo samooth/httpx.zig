@@ -929,7 +929,12 @@ pub const Server = struct {
                     self.emit(.{ .kind = .tlsHandshakeFailed, .level = .warn, .message = msg });
                     return;
                 };
-                defer tlsConn.deinit();
+                defer {
+                    // Orderly TLS shutdown: the peer must see close_notify,
+                    // not a bare TCP FIN.
+                    tlsConn.closeNotify();
+                    tlsConn.deinit();
+                }
 
                 const streamConn = StreamConn{ .tls = &tlsConn };
                 if (self.cfg.http2 and tlsConn.alpn != null and tlsConn.alpn.? == .h2) {

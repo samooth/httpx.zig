@@ -2386,6 +2386,85 @@ test "psk abbreviated handshake resynchronizes application keys" {
     try std.testing.expect(!server3.selectPsk(ch2, now + 3600 * 1000 + sessionMod.ticketSkewMs + 5000));
 }
 
+test "0-RTT early data is accepted once and a replay is rejected" {
+    const a = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const now: u64 = 1_000_000;
+
+    // --- Full handshake minting a ticket that allows early data ---
+    var client = Engine.initClient(io, a, .{});
+    defer client.deinit();
+    var server = Engine.initServer(io, a, .{});
+    defer server.deinit();
+    server.ticketKeys = sessionMod.TicketKeys{ .current = @as([32]u8, @splat(0x1A)) };
+    server.maxEarlyData = 16384;
+
+    const ch = try client.produceClientHello(&.{"h2"}, &.{}, null, null);
+    defer a.free(ch);
+    try server.processClientHello(ch);
+
+    const ecKp = try EcdsaP256.KeyPair.generateDeterministic(@as([32]u8, @splat(0x42)));
+    const ecSec = ecKp.secret_key.toBytes();
+    var sec1: [39]u8 = undefined;
+    sec1[0..7].* = .{ 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20 };
+    @memcpy(sec1[7..], &ecSec);
+
+    var flight = try server.produceServerFlight(ch[4..], "", sec1[0..], &.{}, &.{}, null);
+    defer flight.deinit(a);
+    try client.processServerHello(flight.serverHello);
+    try client.processEncryptedExtensions(flight.encryptedExtensions);
+    try client.processCertificate(flight.certificate);
+    try client.processCertificateVerify(flight.certificateVerify);
+    try client.processFinished(flight.finished);
+    const clientFin = try client.produceClientFinished();
+    defer a.free(clientFin);
+    try server.verifyClientFinished(clientFin);
+
+    const masterC = try client.deriveResumptionMaster();
+    const masterS = try server.deriveResumptionMaster();
+    const nst = try server.produceNewSessionTicket(masterS, server.selectedSuite, 3600, now);
+    defer a.free(nst);
+    var session = try client.processNewSessionTicket(nst, masterC, "example.com", now);
+    defer session.deinit(a);
+    // The ticket carries the early-data allowance, so the client will offer it.
+    try std.testing.expect(session.maxEarlyData > 0);
+
+    var rc = sessionMod.ReplayCache.init(a, 16);
+    defer rc.deinit();
+
+    // --- First offer: 0-RTT accepted ---
+    var client2 = Engine.initClient(io, a, .{});
+    defer client2.deinit();
+    var server2 = Engine.initServer(io, a, .{});
+    defer server2.deinit();
+    server2.ticketKeys = server.ticketKeys;
+    server2.maxEarlyData = 16384;
+    server2.replayCache = &rc;
+
+    const ch2 = try client2.produceClientHelloResumption(&.{"h2"}, &.{}, "example.com", &session, now + 2000, null);
+    defer a.free(ch2);
+    try server2.processClientHello(ch2);
+    try std.testing.expect(server2.selectPsk(ch2, now + 2000));
+    try std.testing.expect(server2.earlyDataAccepted);
+
+    // --- Replay of the same ticket: 0-RTT rejected ---
+    // Resumption itself may still proceed; only the early data is refused,
+    // which is the property that makes 0-RTT replay-safe.
+    var client3 = Engine.initClient(io, a, .{});
+    defer client3.deinit();
+    var server3 = Engine.initServer(io, a, .{});
+    defer server3.deinit();
+    server3.ticketKeys = server.ticketKeys;
+    server3.maxEarlyData = 16384;
+    server3.replayCache = &rc;
+
+    const ch3 = try client3.produceClientHelloResumption(&.{"h2"}, &.{}, "example.com", &session, now + 2000, null);
+    defer a.free(ch3);
+    try server3.processClientHello(ch3);
+    _ = server3.selectPsk(ch3, now + 2000);
+    try std.testing.expect(!server3.earlyDataAccepted);
+}
+
 test "hello retry request completes a full handshake after retry" {
     const a = std.testing.allocator;
 
