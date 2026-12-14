@@ -4,6 +4,7 @@
 //! `field: value` format with group scoping, not a nested syntax tree.
 //! A grammar would add table overhead for zero structural benefit.
 
+const compat = @import("../common/compat.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -38,7 +39,7 @@ pub const RobotsFile = struct {
         for (self.groups) |*g| {
             if (std.mem.eql(u8, g.userAgent, "*")) {
                 wildcardGroup = g;
-            } else if (std.ascii.indexOfIgnoreCase(userAgent, g.userAgent) != null) {
+            } else if (compat.indexOfIgnoreCase(userAgent, g.userAgent) != null) {
                 bestGroup = g;
                 break;
             }

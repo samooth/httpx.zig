@@ -855,7 +855,7 @@ test "peer transport parameters apply to connection windows" {
     p.maxAckDelayMs = 42;
 
     const fakeIscid = [_]u8{ 0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02, 0x03, 0x04 };
-    const wrongCid = [_]u8{0x11} ** 8;
+    const wrongCid = @as([8]u8, @splat(0x11));
 
     // Server first flight: odcid echoes our original DCID.
     var block = std.ArrayList(u8).empty;
@@ -943,14 +943,14 @@ test "live QUIC 0-RTT resumption over real udp loopback sends early data and est
     var ctx = @import("../../sockets/tcp.zig").IoContext.init(a) catch return;
     defer ctx.deinit();
 
-    const tk = sessionMod.TicketKeys{ .current = [_]u8{0x5A} ** 32 };
+    const tk = sessionMod.TicketKeys{ .current = @as([32]u8, @splat(0x5A)) };
     var replayCache = sessionMod.ReplayCache.init(a, 100);
     defer replayCache.deinit();
 
     // 1. Initial Connection: Establish full handshake and obtain NewSessionTicket
     var savedSession: sessionMod.ClientSession = .{
         .ticket = &.{},
-        .psk = [_]u8{0} ** 32,
+        .psk = @as([32]u8, @splat(0)),
         .ageAdd = 0,
         .createdMs = 0,
         .lifetimeSecs = 0,

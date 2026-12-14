@@ -14,6 +14,7 @@
 //!   - RFC 9110 Section 12.5.1 — Accept-Encoding
 
 const std = @import("std");
+const compat = @import("../common/compat.zig");
 const Allocator = std.mem.Allocator;
 const flate = std.compress.flate;
 
@@ -92,7 +93,7 @@ pub fn parseAcceptEncoding(allocator: Allocator, headerValue: []const u8) ![]Par
 
         if (tok.len == 1 and tok[0] == '*') {
             // Wildcard: expand to all codings not explicitly listed
-            inline for (@typeInfo(Encoding).@"enum".fields) |f| {
+            inline for (compat.enumFields(Encoding)) |f| {
                 const enc: Encoding = @enumFromInt(f.value);
                 try results.append(allocator, .{ .encoding = enc, .q = q });
             }
@@ -138,7 +139,7 @@ pub fn negotiate(headerValue: []const u8) Encoding {
     var best: Encoding = .identity;
     var bestQ: f32 = 0.0;
     var found = false;
-    inline for (@typeInfo(Encoding).@"enum".fields) |field| {
+    inline for (compat.enumFields(Encoding)) |field| {
         const enc: Encoding = @enumFromInt(field.value);
         const q = explicit[@intFromEnum(enc)] orelse wildcard orelse
             if (enc == .identity and !hasEntry) @as(f32, 1.0) else @as(f32, 0.0);
@@ -376,7 +377,10 @@ test "limited decompression rejects oversized identity and zstd output" {
 
 test "limited brotli decompression grows within the configured bound" {
     const a = std.testing.allocator;
-    const original = "brotli bounded output " ** 512;
+    const chunk = "brotli bounded output ";
+    var originalBuf: [chunk.len * 512]u8 = undefined;
+    for (0..512) |i| @memcpy(originalBuf[i * chunk.len ..][0..chunk.len], chunk);
+    const original = &originalBuf;
     const compressed = try compress(a, .br, original);
     defer a.free(compressed);
     try std.testing.expectError(Error.DecompressedTooLarge, decompressLimited(a, .br, compressed, original.len - 1));

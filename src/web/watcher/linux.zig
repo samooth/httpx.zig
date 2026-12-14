@@ -104,8 +104,9 @@ pub const Backend = struct {
     }
 
     fn watchDir(self: *Backend, path: []const u8) void {
-        const cpath = self.allocator.dupeZ(u8, path) catch return;
+        const cpath = self.allocator.allocSentinel(u8, path.len, 0) catch return;
         defer self.allocator.free(cpath);
+        @memcpy(cpath[0..path.len], path);
         const wd: i32 = syscallFd(linux.inotify_add_watch(self.fd, cpath, WATCH_MASK | IN_ONLYDIR)) catch return;
         if (self.watches.getPtr(wd)) |old| {
             self.allocator.free(old.*);

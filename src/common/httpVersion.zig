@@ -16,6 +16,7 @@
 //!   - RFC 7301 — TLS Application-Layer Protocol Negotiation (ALPN)
 
 const std = @import("std");
+const compat = @import("./compat.zig");
 
 pub const Error = error{
     /// Text is not a recognized version identifier.
@@ -216,7 +217,7 @@ test "canonical wire names" {
 }
 
 test "wire parsing and roundtrips" {
-    inline for (@typeInfo(HttpVersion).@"enum".fields) |f| {
+    inline for (compat.enumFields(HttpVersion)) |f| {
         const v: HttpVersion = @enumFromInt(f.value);
         if (v.wireName()) |w| {
             try std.testing.expectEqual(v, HttpVersion.fromWire(w).?);

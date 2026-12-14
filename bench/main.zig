@@ -441,8 +441,8 @@ fn benchH3VarIntDecode() void {
 // Group 10: TLS Record Cryptography & X.509 Parsing
 
 var sampleTlsPayload: [1024]u8 = undefined;
-const sampleTlsKey: [32]u8 = [_]u8{0x42} ** 32;
-const sampleTlsIv: [12]u8 = [_]u8{0x24} ** 12;
+const sampleTlsKey: [32]u8 = @as([32]u8, @splat(0x42));
+const sampleTlsIv: [12]u8 = @as([12]u8, @splat(0x24));
 const sampleCertPem =
     \\-----BEGIN CERTIFICATE-----
     \\MIIBmTCCAT+gAwIBAgIURhx0CMJWTUTFJXV9z2OlmW/cNlcwCgYIKoZIzj0EAwIw
@@ -704,7 +704,7 @@ fn tlsBenchServe() void {
         var srv = httpx.tls.Server.init(benchAllocator, tlsBenchIo, .{
             .certificatePem = benchCertPem,
             .privateKeyPem = benchKeyPem,
-            .ticketKeys = .{ .current = [_]u8{0xBE} ** 32 },
+            .ticketKeys = .{ .current = @as([32]u8, @splat(0xBE)) },
         }) catch continue;
         defer srv.deinit();
         var conn = srv.accept(&sock) catch continue;

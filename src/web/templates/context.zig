@@ -3,6 +3,7 @@
 //! Provides a clean, flexible, comptime-friendly value system supporting
 //! primitives, optionals, structs, slices, arrays, lists, maps, and explicit raw HTML.
 
+const compat = @import("../../common/compat.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -187,8 +188,8 @@ pub const Value = union(enum) {
                     return .{ .list = list };
                 }
             },
-            .@"struct" => |st| {
-                const fields = st.fields;
+            .@"struct" => {
+                const fields = compat.structFields(T);
                 const entries = try allocator.alloc(Entry, fields.len);
                 inline for (fields, 0..) |field, i| {
                     const fieldVal = @field(val, field.name);

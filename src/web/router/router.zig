@@ -8,6 +8,7 @@
 //! Duplicate method+path detection at registration time.
 
 const std = @import("std");
+const compat = @import("../../common/compat.zig");
 const Allocator = std.mem.Allocator;
 const Method = @import("../../common/method.zig").Method;
 const patternMod = @import("pattern.zig");
@@ -126,7 +127,7 @@ pub const Context = struct {
         const info = @typeInfo(T);
         if (info != .@"struct") @compileError("bindParams requires a struct type");
         var out: T = undefined;
-        inline for (info.@"struct".fields) |field| {
+        inline for (compat.structFields(T)) |field| {
             const FT = field.type;
             const fti = @typeInfo(FT);
             const isOptional = fti == .optional;
@@ -1109,7 +1110,7 @@ pub const Router = struct {
         var out = std.ArrayList(u8).empty;
         errdefer out.deinit(self.allocator);
         try out.append(self.allocator, '/');
-        const fields = @typeInfo(P).@"struct".fields;
+        const fields = compat.structFields(P);
         for (entry.pattern.segments[0..entry.pattern.count], 0..) |seg, i| {
             if (i > 0) try out.append(self.allocator, '/');
             switch (seg.kind) {

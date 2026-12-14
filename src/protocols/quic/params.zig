@@ -123,7 +123,7 @@ fn dv(data: []const u8, pos: *usize) Error!u64 {
 /// duplicate known IDs rejected.
 pub fn decode(data: []const u8) Error!Params {
     var p: Params = .{};
-    var seen = std.StaticBitSet(17).initEmpty();
+    var seen: std.StaticBitSet(17) = .empty;
     var pos: usize = 0;
 
     while (pos < data.len) {

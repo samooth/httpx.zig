@@ -11,6 +11,7 @@
 //!   - RFC 9110 Section 9.2.2 — Idempotent Methods (PUT, DELETE)
 
 const std = @import("std");
+const compat = @import("./compat.zig");
 
 pub const Method = enum {
     GET,
@@ -28,7 +29,7 @@ pub const Method = enum {
     }
 
     pub fn fromString(s: []const u8) ?Method {
-        inline for (@typeInfo(Method).@"enum".fields) |f| {
+        inline for (compat.enumFields(Method)) |f| {
             if (std.ascii.eqlIgnoreCase(s, f.name)) {
                 return @enumFromInt(f.value);
             }

@@ -5,6 +5,7 @@
 //!   - RFC 6455 Section 4 — Opening Handshake
 //!   - RFC 6455 Section 1.3 — WebSocket Accept (magic GUID)
 
+const compat = @import("../../common/compat.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const frame = @import("frame.zig");
@@ -57,10 +58,22 @@ pub fn validateUpgradeResponse(responseHead: []const u8, expectedAccept: *const 
 
     // Find Sec-WebSocket-Accept value
     const needle = "sec-websocket-accept:";
-    const idx = std.ascii.indexOfIgnoreCase(responseHead, needle) orelse return false;
+    const idx = indexOfIgnoreCase(responseHead, needle) orelse return false;
     const lineEnd = std.mem.indexOfPos(u8, responseHead, idx, "\r\n") orelse return false;
     const value = std.mem.trim(u8, responseHead[idx + needle.len .. lineEnd], " \t");
     return std.mem.eql(u8, value, expectedAccept);
+}
+
+/// ASCII case-insensitive substring search (compat.indexOfIgnoreCase
+/// was removed in Zig 0.17).
+fn indexOfIgnoreCase(haystack: []const u8, needle: []const u8) ?usize {
+    if (needle.len == 0) return 0;
+    if (haystack.len < needle.len) return null;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i..][0..needle.len], needle)) return i;
+    }
+    return null;
 }
 
 /// Finds a header and verifies one comma-separated token, case-insensitively.

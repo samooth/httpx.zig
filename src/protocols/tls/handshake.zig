@@ -462,7 +462,7 @@ pub const ServerHello = struct {
         var pos: usize = 0;
         // Explicit base: every optional defaults to null (a bare
         // `= undefined` would leave them as garbage to read).
-        var result: ServerHello = .{ .random = [_]u8{0} ** 32, .cipherSuite = .AES_128_GCM_SHA256 };
+        var result: ServerHello = .{ .random = @as([32]u8, @splat(0)), .cipherSuite = .AES_128_GCM_SHA256 };
 
         if (body.len >= 34 and !isLegacyFraming(body)) {
             // Standard TLS 1.3 ServerHello with legacyVersion (2 bytes) + random (32 bytes)
@@ -787,11 +787,11 @@ test "transcript hash accumulates" {
 
 test "ClientHello encode produces valid frame" {
     const ch = ClientHello{
-        .random = [_]u8{0xAA} ** 32,
+        .random = @as([32]u8, @splat(0xAA)),
         .cipherSuites = &.{.AES_128_GCM_SHA256},
         .keyShareEntries = &.{.{
             .group = .x25519,
-            .keyExchange = &[_]u8{0xBB} ** 32,
+            .keyExchange = &@as([32]u8, @splat(0xBB)),
         }},
         .signatureAlgorithms = &.{.ecdsa_secp256r1_sha256},
         .alpnProtocols = &.{"h2"},
@@ -816,7 +816,7 @@ test "ServerHello decode roundtrip" {
     var body: [64]u8 = undefined;
     @memset(&body, 0);
     // random (32 bytes at offset 0)
-    @memcpy(body[0..32], &[_]u8{0x11} ** 32);
+    @memcpy(body[0..32], &@as([32]u8, @splat(0x11)));
     // cipherSuite (2 bytes at offset 32)
     body[32] = 0x13;
     body[33] = 0x01; // TLS_AES_128_GCM_SHA256
@@ -838,11 +838,11 @@ test "Alert encode/decode roundtrip" {
 
 test "ClientHello with earlyData and PSK offers early_data and computes pskTruncatedLen" {
     const ch = ClientHello{
-        .random = [_]u8{0x55} ** 32,
+        .random = @as([32]u8, @splat(0x55)),
         .cipherSuites = &.{.AES_128_GCM_SHA256},
         .keyShareEntries = &.{.{
             .group = .x25519,
-            .keyExchange = &[_]u8{0x66} ** 32,
+            .keyExchange = &@as([32]u8, @splat(0x66)),
         }},
         .signatureAlgorithms = &.{.ecdsa_secp256r1_sha256},
         .alpnProtocols = &.{"h3"},
@@ -868,7 +868,7 @@ test "NewSessionTicket encodes and decodes maxEarlyData" {
         .lifetimeSecs = 7200,
         .ageAdd = 12345,
         .nonce = &[_]u8{ 1, 2, 3, 4 },
-        .ticket = &[_]u8{0xAA} ** 40,
+        .ticket = &@as([40]u8, @splat(0xAA)),
         .maxEarlyData = 0xFFFFFFFF,
     };
 

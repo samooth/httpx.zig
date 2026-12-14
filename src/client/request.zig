@@ -24,6 +24,7 @@
 //!   - RFC 7578 — Multipart Form Data (file upload support)
 //!   - RFC 3986 Section 5 — Reference Resolution (Location header)
 
+const compat = @import("../common/compat.zig");
 const std = @import("std");
 const envPkg = @import("env");
 const Allocator = std.mem.Allocator;
@@ -579,7 +580,7 @@ fn h3DoRequest(
         .suite = undefined,
         .host = "",
         .maxEarlyData = 0,
-        .alpn = [_]u8{0} ** 16,
+        .alpn = @as([16]u8, @splat(0)),
         .alpnLen = 0,
     };
     defer if (capturedSession.ticket.len > 0) capturedSession.deinit(a);
@@ -1278,7 +1279,7 @@ fn finishPlain(
 fn respSaysClose(resp: *const Response) bool {
     for (resp.headers) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "connection") and
-            std.ascii.indexOfIgnoreCase(h.value, "close") != null) return true;
+            compat.indexOfIgnoreCase(h.value, "close") != null) return true;
     }
     return false;
 }
@@ -1412,7 +1413,7 @@ fn readFullResponseWithOptions(a: Allocator, conn: anytype, isHead: bool, opts: 
     var clen: usize = 0;
     for (fields[0..blk.count]) |f| {
         if (std.ascii.eqlIgnoreCase(f.name, "transfer-encoding") and
-            std.ascii.indexOfIgnoreCase(f.value, "chunked") != null) chunked = true;
+            compat.indexOfIgnoreCase(f.value, "chunked") != null) chunked = true;
         if (std.ascii.eqlIgnoreCase(f.name, "content-length"))
             clen = std.fmt.parseInt(usize, std.mem.trim(u8, f.value, " "), 10) catch 0;
     }

@@ -223,8 +223,8 @@ pub fn decodeRecord(
 // Tests
 
 test "record roundtrip aes-128-gcm" {
-    const testKey = [_]u8{0x42} ** 16;
-    const testIv = [_]u8{0x24} ** 12;
+    const testKey = @as([16]u8, @splat(0x42));
+    const testIv = @as([12]u8, @splat(0x24));
 
     const encoded = try encodeRecord(.handshake, "hello TLS 1.3 world", 0, &testKey, &testIv, .aes128Gcm);
 
@@ -235,8 +235,8 @@ test "record roundtrip aes-128-gcm" {
 }
 
 test "record roundtrip aes-256-gcm" {
-    const testKey = [_]u8{0x42} ** 32;
-    const testIv = [_]u8{0x24} ** 12;
+    const testKey = @as([32]u8, @splat(0x42));
+    const testIv = @as([12]u8, @splat(0x24));
 
     const encoded = try encodeRecord(.handshake, "AES-256-GCM record", 0, &testKey, &testIv, .aes256Gcm);
 
@@ -247,8 +247,8 @@ test "record roundtrip aes-256-gcm" {
 }
 
 test "record roundtrip chacha20-poly1305" {
-    const testKey = [_]u8{0x42} ** 32;
-    const testIv = [_]u8{0x24} ** 12;
+    const testKey = @as([32]u8, @splat(0x42));
+    const testIv = @as([12]u8, @splat(0x24));
 
     const encoded = try encodeRecord(.handshake, "ChaCha20 record", 0, &testKey, &testIv, .chacha20Poly1305);
 
@@ -259,8 +259,8 @@ test "record roundtrip chacha20-poly1305" {
 }
 
 test "different sequence numbers produce different ciphertexts" {
-    const key = [_]u8{0xAA} ** 16;
-    const iv = [_]u8{0xBB} ** 12;
+    const key = @as([16]u8, @splat(0xAA));
+    const iv = @as([12]u8, @splat(0xBB));
     const msg = "test";
 
     const r0 = try encodeRecord(.application_data, msg, 0, &key, &iv, .aes128Gcm);
@@ -271,9 +271,9 @@ test "different sequence numbers produce different ciphertexts" {
 }
 
 test "decryption failure on wrong key" {
-    const key = [_]u8{0x42} ** 16;
-    const iv = [_]u8{0x24} ** 12;
-    const wrongKey = [_]u8{0xFF} ** 16;
+    const key = @as([16]u8, @splat(0x42));
+    const iv = @as([12]u8, @splat(0x24));
+    const wrongKey = @as([16]u8, @splat(0xFF));
 
     const encoded = try encodeRecord(.handshake, "secret", 0, &key, &iv, .aes128Gcm);
 
@@ -283,15 +283,15 @@ test "decryption failure on wrong key" {
 }
 
 test "empty plaintext rejected" {
-    const key = [_]u8{0x42} ** 16;
-    const iv = [_]u8{0x24} ** 12;
+    const key = @as([16]u8, @splat(0x42));
+    const iv = @as([12]u8, @splat(0x24));
     const result = encodeRecord(.handshake, "", 0, &key, &iv, .aes128Gcm);
     try std.testing.expectEqual(@as(usize, 5 + 1 + Aes128Gcm.tag_length), (try result).len);
 }
 
 test "encrypted records reject a non-application outer content type" {
-    const key = [_]u8{0x42} ** 16;
-    const iv = [_]u8{0x24} ** 12;
+    const key = @as([16]u8, @splat(0x42));
+    const iv = @as([12]u8, @splat(0x24));
     const encoded = try encodeRecord(.handshake, "payload", 0, &key, &iv, .aes128Gcm);
     var wire = encoded;
     wire.bytes[0] = @intFromEnum(ContentType.handshake);
@@ -300,8 +300,8 @@ test "encrypted records reject a non-application outer content type" {
 }
 
 test "tampered ciphertext fails authentication" {
-    const key = [_]u8{0x42} ** 16;
-    const iv = [_]u8{0x24} ** 12;
+    const key = @as([16]u8, @splat(0x42));
+    const iv = @as([12]u8, @splat(0x24));
     const encoded = try encodeRecord(.application_data, "sensitive", 3, &key, &iv, .aes128Gcm);
     var wire = encoded;
     // Flip a bit in the ciphertext body (not the header).
@@ -311,8 +311,8 @@ test "tampered ciphertext fails authentication" {
 }
 
 test "wrong sequence number fails nonce authentication" {
-    const key = [_]u8{0x42} ** 16;
-    const iv = [_]u8{0x24} ** 12;
+    const key = @as([16]u8, @splat(0x42));
+    const iv = @as([12]u8, @splat(0x24));
     const encoded = try encodeRecord(.application_data, "ordered", 7, &key, &iv, .aes128Gcm);
     var out: [maxRecordPlaintext]u8 = undefined;
     // Same keys, replayed/stale sequence number must not decrypt.

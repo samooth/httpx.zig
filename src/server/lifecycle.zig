@@ -12,6 +12,7 @@
 //!   - RFC 9112 — HTTP/1.1 (message format, connection management)
 //!   - RFC 9110 — HTTP Semantics (status codes, headers, methods)
 
+const compat = @import("../common/compat.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tcp = @import("../sockets/tcp.zig");
@@ -1432,8 +1433,8 @@ pub const Server = struct {
         var clientKa10 = false;
         for (hdrs) |h| {
             if (!std.ascii.eqlIgnoreCase(h.name, "connection")) continue;
-            if (std.ascii.indexOfIgnoreCase(h.value, "close") != null) clientClose = true;
-            if (std.ascii.indexOfIgnoreCase(h.value, "keep-alive") != null) clientKa10 = true;
+            if (compat.indexOfIgnoreCase(h.value, "close") != null) clientClose = true;
+            if (compat.indexOfIgnoreCase(h.value, "keep-alive") != null) clientKa10 = true;
         }
         if (reqHead.minorVersion == 0 and clientKa10) clientClose = false;
 

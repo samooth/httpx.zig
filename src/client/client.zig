@@ -18,6 +18,7 @@
 //!   - RFC 7235 — HTTP/1.1 Authentication (Authorization header)
 
 const std = @import("std");
+const compat = @import("../common/compat.zig");
 const Allocator = std.mem.Allocator;
 const tcp = @import("../sockets/tcp.zig");
 const sync = @import("../common/sync.zig");
@@ -203,7 +204,7 @@ fn normalizeMethod(raw: anytype) Method {
     if (T == Method) return raw;
     if (comptime @typeInfo(T) == .enum_literal) {
         const tag = @tagName(raw);
-        inline for (@typeInfo(Method).@"enum".fields) |f| {
+        inline for (compat.enumFields(Method)) |f| {
             if (std.ascii.eqlIgnoreCase(tag, f.name)) {
                 return @enumFromInt(f.value);
             }
@@ -474,13 +475,13 @@ pub const Client = struct {
     fn coerceDownloadOptions(opts: anytype) DownloadOptions {
         if (@TypeOf(opts) == DownloadOptions) return opts;
         var o = DownloadOptions{};
-        inline for (@typeInfo(@TypeOf(opts)).@"struct".fields) |f| {
+        inline for (compat.structFields(@TypeOf(opts))) |f| {
             if (comptime std.mem.eql(u8, f.name, "verify")) {
                 const v = @field(opts, f.name);
                 if (@TypeOf(v) == VerifyOptions) {
                     o.verify = v;
                 } else {
-                    inline for (@typeInfo(@TypeOf(v)).@"struct".fields) |vf| {
+                    inline for (compat.structFields(@TypeOf(v))) |vf| {
                         if (@hasField(VerifyOptions, vf.name)) {
                             @field(o.verify, vf.name) = @field(v, vf.name);
                         }
@@ -600,13 +601,13 @@ pub const Client = struct {
     pub fn updateFile(self: *Client, url: []const u8, opts: anytype) DownloadError!DownloadResult {
         const updateOptions: UpdateOptions = if (@TypeOf(opts) == UpdateOptions) opts else blk: {
             var o = UpdateOptions{};
-            inline for (@typeInfo(@TypeOf(opts)).@"struct".fields) |f| {
+            inline for (compat.structFields(@TypeOf(opts))) |f| {
                 if (comptime std.mem.eql(u8, f.name, "verify")) {
                     const v = @field(opts, f.name);
                     if (@TypeOf(v) == VerifyOptions) {
                         o.verify = v;
                     } else {
-                        inline for (@typeInfo(@TypeOf(v)).@"struct".fields) |vf| {
+                        inline for (compat.structFields(@TypeOf(v))) |vf| {
                             if (@hasField(VerifyOptions, vf.name)) {
                                 @field(o.verify, vf.name) = @field(v, vf.name);
                             }
@@ -667,7 +668,7 @@ pub const Client = struct {
         const resolveOpts: ResolveOptions = blk: {
             if (@TypeOf(opts) == ResolveOptions) break :blk opts;
             var r = ResolveOptions{};
-            inline for (@typeInfo(@TypeOf(opts)).@"struct".fields) |f| {
+            inline for (compat.structFields(@TypeOf(opts))) |f| {
                 if (@hasField(ResolveOptions, f.name)) {
                     @field(r, f.name) = @field(opts, f.name);
                 }
@@ -771,7 +772,7 @@ pub const Client = struct {
         }
         // Anonymous options: copy known fields, then stamp the URL port.
         var r = ResolveOptions{};
-        inline for (@typeInfo(@TypeOf(opts)).@"struct".fields) |f| {
+        inline for (compat.structFields(@TypeOf(opts))) |f| {
             if (comptime std.mem.eql(u8, f.name, "port")) continue;
             if (@hasField(ResolveOptions, f.name)) {
                 @field(r, f.name) = @field(opts, f.name);
@@ -859,7 +860,7 @@ pub const Client = struct {
                     hdrs.append(self.allocator, h) catch return Error.OutOfMemory;
                 }
             } else if (comptime @typeInfo(H) == .@"struct") {
-                inline for (@typeInfo(H).@"struct".fields) |field| {
+                inline for (compat.structFields(H)) |field| {
                     const normName = comptime blk: {
                         if (std.mem.eql(u8, field.name, "contentType")) break :blk "Content-Type";
                         if (std.mem.eql(u8, field.name, "userAgent")) break :blk "User-Agent";
@@ -957,7 +958,7 @@ pub const Client = struct {
             if (comptime @typeInfo(Q) == .pointer and @typeInfo(Q).pointer.size == .slice) {
                 for (opts.query) |q| queryList.append(self.allocator, q) catch return Error.OutOfMemory;
             } else if (comptime @typeInfo(Q) == .@"struct") {
-                inline for (@typeInfo(Q).@"struct".fields) |field| {
+                inline for (compat.structFields(Q)) |field| {
                     const v = @field(opts.query, field.name);
                     const vs: []const u8 = blk: {
                         const T = @TypeOf(v);
@@ -1539,7 +1540,7 @@ test "struct headers/query string literals serialize as strings on the wire" {
     const port = listener.localPort();
 
     const Capture = struct {
-        buf: [4096]u8 = [_]u8{0} ** 4096,
+        buf: [4096]u8 = @as([4096]u8, @splat(0)),
         len: usize = 0,
         done: std.atomic.Value(bool) = .init(false),
         fn run(self: *@This(), l: *tcp.Listener, ioIn: std.Io) void {
@@ -2177,7 +2178,7 @@ test "client resumes h2-tls across fresh handshakes via session cache" {
                 var srv = tlsServerMod.Server.init(std.heap.page_allocator, io2, .{
                     .certificatePem = certPem,
                     .privateKeyPem = keyPem,
-                    .ticketKeys = .{ .current = [_]u8{0x5E} ** 32 },
+                    .ticketKeys = .{ .current = @as([32]u8, @splat(0x5E)) },
                 }) catch |e| {
                     out.* = e;
                     return;
@@ -2697,7 +2698,7 @@ test "client get over http3 with 0-rtt early data resumes session" {
     const certPem = @embedFile("../protocols/tls/testdata/localhostCert.pem");
     const keyPem = @embedFile("../protocols/tls/testdata/localhostKey.pem");
 
-    const tk = sessionMod.TicketKeys{ .current = [_]u8{0x77} ** 32 };
+    const tk = sessionMod.TicketKeys{ .current = @as([32]u8, @splat(0x77)) };
     var replayCache = sessionMod.ReplayCache.init(a, 64);
     defer replayCache.deinit();
 

@@ -331,7 +331,7 @@ test "header protection removal and AEAD open survive corrupted input" {
         @memcpy(&tag, hdr[pnOff + pnLen ..][0..16]);
         const ctLen = mutant.len - pnOff - pnLen - 16;
 
-        const keys = crypto.deriveProtectionKeys([_]u8{0x11} ** 32);
+        const keys = crypto.deriveProtectionKeys(@as([32]u8, @splat(0x11)));
         // Plaintext buffer exactly the ciphertext length: std's AEAD asserts
         // the two match, and openWithKeys now reports a mismatch instead of
         // panicking.

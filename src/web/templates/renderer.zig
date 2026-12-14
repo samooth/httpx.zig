@@ -10,6 +10,7 @@
 //!   - Direct streaming to any Zig writer
 
 const std = @import("std");
+const compat = @import("../../common/compat.zig");
 const Allocator = std.mem.Allocator;
 const contextMod = @import("context.zig");
 const parserMod = @import("parser.zig");
@@ -2118,7 +2119,7 @@ pub const Renderer = struct {
         writer: anytype,
     ) !void {
         comptime {
-            if (@typeInfo(@TypeOf(ctx)).pointer.is_const) {
+            if (compat.pointerIsConst(@TypeOf(ctx))) {
                 @compileError(
                     "Renderer.render must take `*Context`: it mutates ctx.arena " ++
                         "through arenaAlloc below, and a `*const` parameter is emitted " ++

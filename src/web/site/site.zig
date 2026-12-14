@@ -19,6 +19,7 @@
 //! `urlFor`/`staticUrl` return caller-owned slices.
 
 const std = @import("std");
+const compat = @import("../../common/compat.zig");
 const Allocator = std.mem.Allocator;
 const routerMod = @import("../router/router.zig");
 const Context = routerMod.Context;
@@ -400,7 +401,7 @@ pub const Site = struct {
 fn paramValue(allocator: Allocator, params: anytype, name: []const u8) ![]u8 {
     const P = @TypeOf(params);
     if (@typeInfo(P) != .@"struct") return error.MissingRouteParam;
-    inline for (@typeInfo(P).@"struct".fields) |f| {
+    inline for (compat.structFields(P)) |f| {
         if (std.mem.eql(u8, f.name, name)) {
             return encodeParamValue(allocator, @field(params, f.name));
         }
@@ -463,7 +464,7 @@ fn appendQuery(allocator: Allocator, out: *std.ArrayList(u8), query: anytype) !v
     const info = @typeInfo(Q);
     if (info != .@"struct") return error.MissingRouteParam;
     var first = true;
-    inline for (info.@"struct".fields) |f| {
+    inline for (compat.structFields(Q)) |f| {
         const v = @field(query, f.name);
         if (@TypeOf(v) == @TypeOf(null)) continue;
         const encK = try encodeOwned(allocator, f.name);

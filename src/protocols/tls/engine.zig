@@ -350,7 +350,7 @@ pub const Engine = struct {
     /// otherwise the schedule starts from zeros exactly as before.
     pub fn deriveHandshakeSecret(self: *Engine) void {
         const ss = self.sharedSecret orelse return;
-        const zero: [32]u8 = .{0} ** 32;
+        const zero: [32]u8 = @splat(0);
         const psk = self.resumptionPsk orelse zero;
         const earlySecret = HkdfSha256.extract(&zero, &psk);
         // Derive-Secret(., "derived", "") hashes the EMPTY transcript, not
@@ -470,7 +470,7 @@ pub const Engine = struct {
         // X25519MLKEM768 hybrid (preferred share).
         var seed: [32]u8 = undefined;
         try self.io.randomSecure(&seed);
-        self.localKeypair = try x25519.KeyPair.generateDeterministic(seed);
+        self.localKeypair = try x25519KeyPair(seed);
 
         const ch = handshakeMod.ClientHello{
             .random = blk: {
@@ -524,7 +524,7 @@ pub const Engine = struct {
     ) ![]u8 {
         var seed: [32]u8 = undefined;
         try self.io.randomSecure(&seed);
-        self.localKeypair = try x25519.KeyPair.generateDeterministic(seed);
+        self.localKeypair = try x25519KeyPair(seed);
 
         const offerEarly = session.maxEarlyData > 0;
         const ch = handshakeMod.ClientHello{
@@ -578,7 +578,7 @@ pub const Engine = struct {
     /// `prefix` (empty, or the HRR splice); the server passes a fresh
     /// hash (the received CH is the whole input). Nothing is fed here.
     fn computeResumptionBinder(prefix: handshakeMod.TranscriptHash, chZeroed: []const u8, psk: [32]u8) [HashLen]u8 {
-        const zero: [32]u8 = .{0} ** 32;
+        const zero: [32]u8 = @splat(0);
         const early = HkdfSha256.extract(&zero, &psk);
         var emptyCopy = Transcript.init();
         const emptyHash = emptyCopy.finish();
@@ -1422,7 +1422,7 @@ pub const Engine = struct {
         if (self.sharedSecret == null) {
             var seed: [32]u8 = undefined;
             try self.io.randomSecure(&seed);
-            self.localKeypair = try x25519.KeyPair.generateDeterministic(seed);
+            self.localKeypair = try x25519KeyPair(seed);
             try self.negotiateClientHello(clientHelloBody);
         }
 
@@ -1901,7 +1901,7 @@ pub const Engine = struct {
         // With an accepted PSK the Master Secret mixes it in; otherwise
         // zeros exactly as before. (EC)DHE is always performed alongside
         // (pskDheKe), so forward secrecy holds either way.
-        const zero: [32]u8 = .{0} ** 32;
+        const zero: [32]u8 = @splat(0);
         const pskIkm = self.resumptionPsk orelse zero;
         const master = HkdfSha256.extract(&derived, &pskIkm);
         self.masterSecret = master;
@@ -2011,7 +2011,7 @@ test "handshake engine client-server key exchange" {
     try server.processClientHello(ch);
 
     // Deterministic P-256 identity for CertificateVerify signing (SEC1 DER).
-    const ecKp = try EcdsaP256.KeyPair.generateDeterministic([_]u8{0x42} ** 32);
+    const ecKp = try EcdsaP256.KeyPair.generateDeterministic(@as([32]u8, @splat(0x42)));
     const ecSec = ecKp.secret_key.toBytes();
     var sec1: [39]u8 = undefined;
     sec1[0] = 0x30;
@@ -2079,7 +2079,7 @@ test "mutual TLS client certificate round trip" {
     try server.processClientHello(ch);
 
     // Deterministic P-256 server identity for its own CertificateVerify.
-    const ecKp = try EcdsaP256.KeyPair.generateDeterministic([_]u8{0x42} ** 32);
+    const ecKp = try EcdsaP256.KeyPair.generateDeterministic(@as([32]u8, @splat(0x42)));
     const ecSec = ecKp.secret_key.toBytes();
     var sec1: [39]u8 = undefined;
     sec1[0] = 0x30;
@@ -2189,7 +2189,7 @@ test "mutual TLS rejects forged client CertificateVerify" {
     defer a.free(ch);
     try server.processClientHello(ch);
 
-    const ecKp = try EcdsaP256.KeyPair.generateDeterministic([_]u8{0x42} ** 32);
+    const ecKp = try EcdsaP256.KeyPair.generateDeterministic(@as([32]u8, @splat(0x42)));
     const ecSec = ecKp.secret_key.toBytes();
     var sec1: [39]u8 = undefined;
     sec1[0] = 0x30;
@@ -2262,7 +2262,7 @@ test "server flight carries negotiated alpn selection" {
     defer a.free(ch);
     try server.processClientHello(ch);
 
-    const ecKp = try EcdsaP256.KeyPair.generateDeterministic([_]u8{0x42} ** 32);
+    const ecKp = try EcdsaP256.KeyPair.generateDeterministic(@as([32]u8, @splat(0x42)));
     const ecSec = ecKp.secret_key.toBytes();
     var sec1: [39]u8 = undefined;
     sec1[0] = 0x30;
@@ -2300,13 +2300,13 @@ test "psk abbreviated handshake resynchronizes application keys" {
     defer client.deinit();
     var server = Engine.initServer(std.Io.Threaded.global_single_threaded.io(), a, .{});
     defer server.deinit();
-    server.ticketKeys = sessionMod.TicketKeys{ .current = [_]u8{0x1A} ** 32 };
+    server.ticketKeys = sessionMod.TicketKeys{ .current = @as([32]u8, @splat(0x1A)) };
 
     const ch = try client.produceClientHello(&.{"h2"}, &.{}, null, null);
     defer a.free(ch);
     try server.processClientHello(ch);
 
-    const ecKp = try EcdsaP256.KeyPair.generateDeterministic([_]u8{0x42} ** 32);
+    const ecKp = try EcdsaP256.KeyPair.generateDeterministic(@as([32]u8, @splat(0x42)));
     const ecSec = ecKp.secret_key.toBytes();
     var sec1: [39]u8 = undefined;
     sec1[0..7].* = .{ 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20 };
@@ -2395,7 +2395,7 @@ test "hello retry request completes a full handshake after retry" {
     // Shareless ClientHello1 (crafted directly: the normal producer
     // always offers x25519). The predicate must spot the gap.
     const ch1Base = handshakeMod.ClientHello{
-        .random = [_]u8{0x55} ** 32,
+        .random = @as([32]u8, @splat(0x55)),
         .cipherSuites = &.{.AES_128_GCM_SHA256},
         .keyShareEntries = &.{},
         .signatureAlgorithms = &.{.ecdsa_secp256r1_sha256},
@@ -2425,7 +2425,7 @@ test "hello retry request completes a full handshake after retry" {
     try std.testing.expect(Engine.clientHelloHasShare(ch2[4..]));
     try server.processClientHello(ch2);
 
-    const ecKp = try EcdsaP256.KeyPair.generateDeterministic([_]u8{0x42} ** 32);
+    const ecKp = try EcdsaP256.KeyPair.generateDeterministic(@as([32]u8, @splat(0x42)));
     const ecSec = ecKp.secret_key.toBytes();
     var sec1: [39]u8 = undefined;
     sec1[0..7].* = .{ 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20 };
@@ -2467,7 +2467,7 @@ test "quic transport parameters roundtrip through hello and ee" {
     try std.testing.expectEqualSlices(u8, tp.items, server.peerQuicTransportParams.?);
 
     // Deterministic P-256 server identity (same shape as the mTLS test).
-    const ecKp = try EcdsaP256.KeyPair.generateDeterministic([_]u8{0x42} ** 32);
+    const ecKp = try EcdsaP256.KeyPair.generateDeterministic(@as([32]u8, @splat(0x42)));
     const ecSec = ecKp.secret_key.toBytes();
     var sec1: [39]u8 = undefined;
     sec1[0] = 0x30;
@@ -2590,11 +2590,11 @@ test "hybrid decapsulation matches the peer's encapsulated secret" {
 
     // A server encapsulates to the ML-KEM key we advertised and answers
     // with its own X25519 share, which is what RFC 10024 puts on the wire.
-    const seed = [_]u8{0x5A} ** MlKem.encaps_seed_length;
+    const seed = @as([MlKem.encaps_seed_length]u8, @splat(0x5A));
     const es = mlkp.public_key.encapsDeterministic(&seed);
     try std.testing.expectEqual(@as(usize, MLKEM_CT_LEN), es.ciphertext.len);
 
-    const srvX = try x25519.KeyPair.generateDeterministic([_]u8{0x3C} ** 32);
+    const srvX = try x25519KeyPair(@as([32]u8, @splat(0x3C)));
     var share: [HY_CT_LEN]u8 = undefined;
     @memcpy(share[0..MLKEM_CT_LEN], &es.ciphertext);
     @memcpy(share[MLKEM_CT_LEN..], &srvX.public_key);
@@ -2628,7 +2628,13 @@ test "a group we never offered is rejected instead of silently downgraded" {
     // fail loudly (RFC 8446 4.1.4), not downgrade the group's security.
     const fake: handshakeMod.ServerHello.KeyShareEntry = .{
         .group = .x25519_ml_kem768,
-        .keyExchange = &([_]u8{0} ** 1120),
+        .keyExchange = &(@as([1120]u8, @splat(0))),
     };
     try std.testing.expectError(error.UnsupportedCipherSuite, client.deriveSharedSecret(fake));
+}
+
+/// 0.16 returns `!KeyPair` from generateDeterministic; 0.17 returns `KeyPair`.
+fn x25519KeyPair(seed: [32]u8) !x25519.KeyPair {
+    const kp = x25519.KeyPair.generateDeterministic(seed);
+    return if (@typeInfo(@TypeOf(kp)) == .error_union) try kp else kp;
 }

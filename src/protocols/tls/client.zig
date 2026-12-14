@@ -903,7 +903,7 @@ test "tls resumption over loopback abbreviates the second handshake" {
     var server = try serverMod.Server.init(a, ctx.io, .{
         .certificatePem = testCertPem,
         .privateKeyPem = testKeyPem,
-        .ticketKeys = .{ .current = [_]u8{0x5E} ** 32 },
+        .ticketKeys = .{ .current = @as([32]u8, @splat(0x5E)) },
     });
     defer server.deinit();
     const Acceptor = struct {

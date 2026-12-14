@@ -175,7 +175,7 @@ pub const ResourceRecord = struct {
     rtype: RecordType,
     ttl: u32,
     /// For A/AAAA: raw address bytes (4 or 16). Otherwise empty.
-    addrBytes: [16]u8 = [_]u8{0} ** 16,
+    addrBytes: [16]u8 = @as([16]u8, @splat(0)),
     addrLen: usize = 0,
 
     pub fn deinit(self: *ResourceRecord, allocator: Allocator) void {
@@ -399,7 +399,7 @@ pub fn resolveAAAA(allocator: std.mem.Allocator, io: std.Io, name: []const u8) !
 
     var nsAddr = netMod.IpAddress.parseIp6("::1", 53) catch blk: {
         // Fall back to the v4 loopback resolver stub if v6 parse unavailable.
-        break :blk netMod.IpAddress{ .v6 = .{ .bytes = [_]u8{0} ** 15 ++ [_]u8{1}, .port = 53, .flowLabel = 0, .scopeId = 0 } };
+        break :blk netMod.IpAddress{ .v6 = .{ .bytes = [_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, .port = 53, .flowLabel = 0, .scopeId = 0 } };
     };
     _ = &nsAddr;
     try sock.sendTo(&nsAddr, pkt);

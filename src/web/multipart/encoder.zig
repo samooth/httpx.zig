@@ -409,7 +409,7 @@ test "boundary validation" {
     try std.testing.expect(validateBoundary("simple-boundary"));
     try std.testing.expect(validateBoundary("0123456789"));
     try std.testing.expect(!validateBoundary(""));
-    try std.testing.expect(!validateBoundary("a" ++ "b" ** 70));
+    try std.testing.expect(!validateBoundary("a" ++ @as([70]u8, @splat('b'))));
     try std.testing.expect(!validateBoundary("has space"));
     try std.testing.expect(!validateBoundary("has\x00null"));
 }

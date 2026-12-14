@@ -941,7 +941,7 @@ test "h3conn reset sends offset and drops the stream" {
     defer mq.deinit();
 
     const sid = try conn.openRequestStream();
-    const body = [_]u8{0xAA} ** 100;
+    const body = @as([100]u8, @splat(0xAA));
     try conn.sendStreamBytes(&mq, sid, &body, false, 100);
     try conn.resetStream(&mq, sid, .requestCancelled, 101);
     try std.testing.expectEqual(@as(usize, 1), mq.resets.items.len);
