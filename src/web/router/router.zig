@@ -26,6 +26,50 @@ pub fn contextNext(ctx: *Context) anyerror!Response {
 /// A single extra response header (name excludes the trailing colon).
 pub const Header = struct { name: []const u8, value: []const u8 };
 
+/// Read-only header map exposed through `Context.request.headers` for the
+/// httpx 0.1.9 handler surface (`ctx.request.headers.get("content-type")`).
+pub const RequestHeaders = struct {
+    entries: []const Header = &.{},
+
+    /// Case-insensitive lookup; returns the first match.
+    pub fn get(self: RequestHeaders, name: []const u8) ?[]const u8 {
+        for (self.entries) |h| {
+            if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;
+        }
+        return null;
+    }
+
+    pub fn contains(self: RequestHeaders, name: []const u8) bool {
+        return self.get(name) != null;
+    }
+
+    pub fn count(self: RequestHeaders) usize {
+        return self.entries.len;
+    }
+};
+
+/// URI fields matching the httpx 0.1.9 request view.
+pub const LegacyUri = struct {
+    scheme: ?[]const u8 = null,
+    userinfo: ?[]const u8 = null,
+    host: ?[]const u8 = null,
+    port: ?u16 = null,
+    path: []const u8 = "/",
+    query: ?[]const u8 = null,
+    fragment: ?[]const u8 = null,
+    raw: []const u8 = "",
+};
+
+/// httpx 0.1.9-style request view (`ctx.request.body`,
+/// `ctx.request.headers.get`, `ctx.request.method`, `ctx.request.uri.path`).
+/// Populated by `Router.dispatch` from the flat `Context` fields.
+pub const RequestView = struct {
+    method: Method = .GET,
+    uri: LegacyUri = .{},
+    headers: RequestHeaders = .{},
+    body: ?[]const u8 = null,
+};
+
 /// Incremental response writer handed to a handler by the serving
 /// transport.
 ///
@@ -118,6 +162,8 @@ pub const Context = struct {
     io: std.Io = undefined,
     /// Raw request body (Content-Length framed; empty otherwise).
     body: []const u8 = "",
+    /// httpx 0.1.9-compatible request view. Filled by `Router.dispatch`.
+    request: RequestView = .{},
     /// User-supplied state pointer attached to the route, enabling zero-global-state handlers.
     userData: ?*anyopaque = null,
     middlewareIndex: usize = 0,
@@ -316,12 +362,23 @@ pub const Context = struct {
         };
     }
 
-    /// Deserializes JSON request body into type `T`.
-    pub fn json(self: *const Context, comptime T: type) !T {
-        const parsed = try std.json.parseFromSlice(T, self.allocator, self.body, .{
-            .ignore_unknown_fields = true,
-        });
-        return parsed.value;
+    /// Dual-purpose JSON helper:
+    /// - `ctx.json(T)` deserializes the JSON request body into type `T`
+    ///   (httpx 0.2.x).
+    /// - `ctx.json(value)` renders `value` as a JSON `Response` (httpx 0.1.9).
+    pub fn json(self: *const Context, arg: anytype) !(if (@TypeOf(arg) == type) arg else Response) {
+        if (@TypeOf(arg) == type) {
+            const parsed = try std.json.parseFromSlice(arg, self.allocator, self.body, .{
+                .ignore_unknown_fields = true,
+            });
+            return parsed.value;
+        }
+        const str = try std.json.Stringify.valueAlloc(self.allocator, arg, .{});
+        return Response{
+            .status = 200,
+            .body = str,
+            .contentType = "application/json",
+        };
     }
 
     /// Renders an HTML response.
@@ -590,6 +647,24 @@ pub const Response = struct {
     /// owned by the handler. It runs on the connection's serving thread: one
     /// stream per connection, never concurrently with itself.
     stream: ?StreamFn = null,
+
+    /// httpx 0.1.9 compatibility constructor: copies a plain-text body.
+    pub fn fromText(allocator: Allocator, status_code: u16, text_body: []const u8) !Response {
+        return .{
+            .status = status_code,
+            .body = try allocator.dupe(u8, text_body),
+            .contentType = "text/plain; charset=utf-8",
+        };
+    }
+
+    /// httpx 0.1.9 compatibility constructor: serializes `value` as JSON.
+    pub fn fromJson(allocator: Allocator, status_code: u16, value: anytype) !Response {
+        return .{
+            .status = status_code,
+            .body = try std.json.Stringify.valueAlloc(allocator, value, .{}),
+            .contentType = "application/json",
+        };
+    }
 
     pub fn html(content: []const u8) Response {
         return .{
@@ -1295,6 +1370,19 @@ pub const Router = struct {
     /// with no explicit OPTIONS route but other methods on the path gets an
     /// automatic `204 No Content` + `Allow` response.
     pub fn dispatch(self: *Router, ctx: *Context) Response {
+        // Populate the 0.1.9-style request view from the flat context fields.
+        ctx.request = .{
+            .method = ctx.method,
+            .uri = .{
+                .scheme = if (ctx.isTls) "https" else "http",
+                .host = ctx.header("Host") orelse "",
+                .path = ctx.path,
+                .query = if (ctx.query.len > 0) ctx.query else null,
+                .raw = ctx.path,
+            },
+            .headers = .{ .entries = ctx.headers },
+            .body = if (ctx.body.len > 0) ctx.body else null,
+        };
         const maybeHandler = self.match(ctx.method, ctx.path, ctx);
         if (maybeHandler == null) {
             var allowBuf: [9]Method = undefined;
@@ -2068,4 +2156,107 @@ test "dynamic websocket-style route matches" {
     var ctx = Context{ .allocator = a };
     _ = router.match(.GET, "/ws/lobby", &ctx);
     try std.testing.expectEqualStrings("lobby", ctx.param("roomId").?);
+}
+
+fn legacyRequestHandler(ctx: *Context) anyerror!Response {
+    const body = ctx.request.body orelse "";
+    return Response{
+        .status = 200,
+        .body = try std.fmt.allocPrint(ctx.allocator, "{s}:{s}:{s}:{s}", .{
+            ctx.request.method.toString(),
+            ctx.request.uri.path,
+            ctx.request.headers.get("X-Test") orelse "",
+            body,
+        }),
+        .contentType = "text/plain",
+    };
+}
+
+test "httpx 0.1.9 request view is populated on dispatch" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    var r = Router.init(a);
+    defer r.deinit();
+    try r.post("/legacy", legacyRequestHandler, .{});
+
+    const headers = [_]Header{.{ .name = "X-Test", .value = "yes" }};
+    var ctx = Context{
+        .allocator = aa,
+        .method = .POST,
+        .path = "/legacy",
+        .query = "q=1",
+        .headers = &headers,
+        .body = "hello",
+    };
+    const resp = r.dispatch(&ctx);
+    try std.testing.expectEqual(@as(u16, 200), resp.status);
+    try std.testing.expectEqualStrings("POST:/legacy:yes:hello", resp.body);
+    try std.testing.expectEqualStrings("q=1", ctx.request.uri.query.?);
+    try std.testing.expectEqualStrings("/legacy", ctx.request.uri.path);
+
+    // Empty body is exposed as null, matching the 0.1.9 Request.
+    var empty = Context{
+        .allocator = aa,
+        .method = .POST,
+        .path = "/legacy",
+    };
+    _ = r.dispatch(&empty);
+    try std.testing.expect(empty.request.body == null);
+}
+
+const LegacyJsonPayload = struct { name: []const u8 };
+
+fn legacyJsonHandler(ctx: *Context) anyerror!Response {
+    const id: usize = 7;
+    if (ctx.body.len > 0) {
+        const parsed = try ctx.json(LegacyJsonPayload);
+        return ctx.json(.{ .id = id, .name = parsed.name });
+    }
+    return ctx.json(.{ .ok = true });
+}
+
+test "httpx 0.1.9 ctx.json renders and ctx.json(T) parses" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    var r = Router.init(a);
+    defer r.deinit();
+    try r.post("/json", legacyJsonHandler, .{});
+
+    var ctx = Context{
+        .allocator = aa,
+        .method = .POST,
+        .path = "/json",
+        .body = "{\"name\":\"ana\"}",
+    };
+    const resp = r.dispatch(&ctx);
+    try std.testing.expectEqual(@as(u16, 200), resp.status);
+    try std.testing.expectEqualStrings("application/json", resp.contentType.?);
+    try std.testing.expect(std.mem.indexOf(u8, resp.body, "\"id\":7") != null);
+    try std.testing.expect(std.mem.indexOf(u8, resp.body, "\"name\":\"ana\"") != null);
+
+    var ctx2 = Context{ .allocator = aa, .method = .POST, .path = "/json" };
+    const resp2 = r.dispatch(&ctx2);
+    try std.testing.expectEqualStrings("{\"ok\":true}", resp2.body);
+}
+
+test "httpx 0.1.9 Response.fromText and fromJson" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const text_resp = try Response.fromText(aa, 201, "hello");
+    try std.testing.expectEqual(@as(u16, 201), text_resp.status);
+    try std.testing.expectEqualStrings("hello", text_resp.body);
+    try std.testing.expectEqualStrings("text/plain; charset=utf-8", text_resp.contentType.?);
+
+    const json_resp = try Response.fromJson(aa, 202, .{ .ok = true });
+    try std.testing.expectEqual(@as(u16, 202), json_resp.status);
+    try std.testing.expectEqualStrings("{\"ok\":true}", json_resp.body);
+    try std.testing.expectEqualStrings("application/json", json_resp.contentType.?);
 }

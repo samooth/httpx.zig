@@ -77,6 +77,12 @@ const cFs = struct {
             const h = CreateFileA(&buf, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null);
             if (h == INVALID_HANDLE_VALUE) return null;
             return h;
+        } else if (comptime builtin.os.tag == .linux) {
+            // Use the raw syscall so consumers that do not link libc still
+            // build on Zig 0.18 (which rejects `std.c` without libc).
+            const rc = std.os.linux.open(&buf, .{ .ACCMODE = .RDONLY }, 0);
+            if (@as(isize, @bitCast(rc)) < 0) return null;
+            return @intCast(rc);
         } else {
             const fd = std.c.open(&buf, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
             if (fd < 0) return null;
@@ -94,6 +100,15 @@ const cFs = struct {
             const h = CreateFileA(&buf, GENERIC_WRITE, FILE_SHARE_READ, null, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
             if (h == INVALID_HANDLE_VALUE) return null;
             return h;
+        } else if (comptime builtin.os.tag == .linux) {
+            const flags: std.os.linux.O = .{
+                .ACCMODE = .WRONLY,
+                .CREAT = true,
+                .TRUNC = true,
+            };
+            const rc = std.os.linux.open(&buf, flags, 0o666);
+            if (@as(isize, @bitCast(rc)) < 0) return null;
+            return @intCast(rc);
         } else {
             const flags: std.c.O = .{
                 .ACCMODE = .WRONLY,
@@ -109,6 +124,8 @@ const cFs = struct {
     pub fn close(h: HANDLE) void {
         if (isWin) {
             _ = CloseHandle(h);
+        } else if (comptime builtin.os.tag == .linux) {
+            _ = std.os.linux.close(h);
         } else {
             _ = std.c.close(h);
         }
@@ -128,6 +145,21 @@ pub fn writeFile(path: []const u8, content: []const u8) !void {
             if (cFs.WriteFile(h, content[totalWritten..].ptr, toWrite, &bytesWritten, null) == .FALSE) return error.WriteFailed;
             if (bytesWritten == 0) return error.WriteFailed;
             totalWritten += bytesWritten;
+        }
+    } else if (comptime builtin.os.tag == .linux) {
+        const fd = cFs.openWrite(path) orelse return error.WriteFailed;
+        defer cFs.close(fd);
+
+        var totalWritten: usize = 0;
+        while (totalWritten < content.len) {
+            const rc = std.os.linux.write(fd, content[totalWritten..].ptr, content.len - totalWritten);
+            const signed: isize = @bitCast(rc);
+            if (signed < 0) {
+                if (std.os.linux.errno(rc) == .INTR) continue;
+                return error.WriteFailed;
+            }
+            if (signed == 0) return error.WriteFailed;
+            totalWritten += @intCast(signed);
         }
     } else {
         const fd = cFs.openWrite(path) orelse return error.WriteFailed;
@@ -163,6 +195,22 @@ pub fn readFileLimited(allocator: Allocator, path: []const u8, maxBytes: usize) 
             if (cFs.ReadFile(h, buf[totalRead..].ptr, toRead, &bytesRead, null) == .FALSE) return error.ReadFailed;
             if (bytesRead == 0) break;
             totalRead += bytesRead;
+        }
+        if (totalRead < buf.len) return error.UnexpectedEof;
+    } else if (comptime builtin.os.tag == .linux) {
+        const fd = cFs.openRead(path) orelse return error.FileNotFound;
+        defer cFs.close(fd);
+
+        var totalRead: usize = 0;
+        while (totalRead < buf.len) {
+            const rc = std.os.linux.read(fd, buf[totalRead..].ptr, buf.len - totalRead);
+            const signed: isize = @bitCast(rc);
+            if (signed < 0) {
+                if (std.os.linux.errno(rc) == .INTR) continue;
+                return error.ReadFailed;
+            }
+            if (signed == 0) break;
+            totalRead += @intCast(signed);
         }
         if (totalRead < buf.len) return error.UnexpectedEof;
     } else {
@@ -303,6 +351,8 @@ pub fn deleteFile(path: []const u8) !void {
 
     if (isWin) {
         if (cFs.DeleteFileA(&buf) == .FALSE) return error.DeleteFailed;
+    } else if (comptime builtin.os.tag == .linux) {
+        if (std.os.linux.errno(std.os.linux.unlink(&buf)) != .SUCCESS) return error.DeleteFailed;
     } else {
         if (std.c.unlink(&buf) != 0) return error.DeleteFailed;
     }

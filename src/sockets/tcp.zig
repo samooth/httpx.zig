@@ -608,6 +608,19 @@ pub fn wakeListenerPort(port: u16) void {
         };
         _ = ws.connect(sock, &sa, @sizeOf(ws.sockaddrIn));
         _ = ws.closesocket(sock);
+    } else if (comptime builtin.os.tag == .linux) {
+        // Raw syscalls keep non-libc Linux builds working on Zig 0.18.
+        const rc = std.os.linux.socket(@intCast(posix.AF.INET), @intCast(posix.SOCK.STREAM), 0);
+        if (@as(isize, @bitCast(rc)) < 0) return;
+        const fd: i32 = @intCast(rc);
+        defer _ = std.os.linux.close(fd);
+        const addr = posix.sockaddr.in{
+            .family = posix.AF.INET,
+            .port = std.mem.nativeToBig(u16, port),
+            .addr = std.mem.nativeToBig(u32, 0x7F000001),
+            .zero = @as([8]u8, @splat(0)),
+        };
+        _ = std.os.linux.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.in));
     } else {
         const fd = std.c.socket(@intCast(posix.AF.INET), @intCast(posix.SOCK.STREAM), 0);
         if (fd < 0) return;

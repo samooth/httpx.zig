@@ -96,11 +96,25 @@ pub fn sleepMillis(ms: u64) void {
             kernel32.Sleep(@intCast(ms));
         },
         else => {
-            var ts: std.c.timespec = .{
-                .sec = @intCast(ms / 1000),
-                .nsec = @intCast((ms % 1000) * 1_000_000),
-            };
-            _ = std.c.nanosleep(&ts, null);
+            if (comptime builtin.os.tag == .linux) {
+                // Raw syscall keeps non-libc Linux builds working on Zig 0.18.
+                var req: std.os.linux.timespec = .{
+                    .sec = @intCast(ms / 1000),
+                    .nsec = @intCast((ms % 1000) * 1_000_000),
+                };
+                var rem: std.os.linux.timespec = undefined;
+                while (true) {
+                    const rc = std.os.linux.nanosleep(&req, &rem);
+                    if (std.os.linux.errno(rc) != .INTR) break;
+                    req = rem;
+                }
+            } else {
+                var ts: std.c.timespec = .{
+                    .sec = @intCast(ms / 1000),
+                    .nsec = @intCast((ms % 1000) * 1_000_000),
+                };
+                _ = std.c.nanosleep(&ts, null);
+            }
         },
     }
 }

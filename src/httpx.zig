@@ -219,7 +219,15 @@ pub const auth = struct {
 pub const multipart = struct {
     pub const encoder = @import("web/multipart/encoder.zig");
     pub const parser = @import("web/multipart/parser.zig");
+    pub const legacy = @import("web/multipart/legacy.zig");
 };
+
+/// httpx 0.1.9 multipart helpers (`httpx.extractMultipartBoundary` /
+/// `httpx.parseMultipart(allocator, body, boundary)`).
+pub const extractMultipartBoundary = @import("web/multipart/legacy.zig").extractMultipartBoundary;
+pub const parseMultipart = @import("web/multipart/legacy.zig").parseMultipart;
+pub const MultipartPart = @import("web/multipart/legacy.zig").Part;
+pub const ParsedMultipart = @import("web/multipart/legacy.zig").ParsedParts;
 
 // Middleware
 pub const middleware = struct {
@@ -298,6 +306,7 @@ pub const ClientResponse = @import("client/request.zig").Response;
 pub const Header = @import("client/request.zig").Header;
 pub const TlsOptions = @import("client/request.zig").TlsOptions;
 pub const Headers = headers.Headers;
+pub const HeaderName = headers.HeaderName;
 pub const CookieJar = cookies.Jar;
 pub const ConnectionPool = pool.Pool;
 pub const PoolConfig = pool.PoolConfig;
@@ -553,6 +562,7 @@ test {
     _ = @import("web/auth/bearer.zig");
     _ = @import("web/multipart/encoder.zig");
     _ = @import("web/multipart/parser.zig");
+    _ = @import("web/multipart/legacy.zig");
     _ = @import("client/request.zig");
     _ = @import("client/client.zig");
     _ = @import("client/cookies.zig");
