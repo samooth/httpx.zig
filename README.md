@@ -93,7 +93,7 @@
 | **TLS/SSL** | Native TLS 1.3 server engine + native TLS 1.3 client (RFC 8446) plus TLS 1.2/1.3 via the std-based HTTPS/1.1 transport: server ALPN (RFC 7301) with HTTP/1.1 fallback, native client ALPN (`h2` for HTTP/2 over TLS, `h3` for HTTP/3 over QUIC), X25519 ECDHE, AEAD ciphers, X.509 parsing/verification (P-256 ECDSA server certs), system/custom trust stores, hostname checks, mutual TLS enforcement (required/optional client certificates, presented via high-level `.tls = .{ .clientCertPem, .clientKeyPem }`), TLS 1.3 PSK session resumption (`psk_dhe_ke` NST tickets) + HelloRetryRequest, and complete TLS 1.3 0-RTT early data with bounded server-side anti-replay cache (`ReplayCache`) and safe HTTP method policy. |
 | **Static Files & SPA** | High-performance static file serving with ETag, cache control, conditional GET, MIME detection, and SPA HTML5 fallback. |
 | **Interactive API Docs** | Auto-generated OpenAPI 3.1 specifications with embedded Swagger UI, ReDoc, Scalar, and GraphiQL interfaces. |
-| **Streaming & Realtime** | Chunked transfer responses with optional trailers, Server-Sent Events (SSE), and WebSocket frame support. |
+| **Streaming & Realtime** | Incremental server responses (`Context.startSSEStreaming` / `startRawStreaming` / `Response.stream`) with chunked framing and backpressure, chunked transfer responses with optional trailers, Server-Sent Events (SSE), and WebSocket frame support. |
 | **Conditional Requests** | ETag and Last-Modified static file serving with `If-None-Match` revalidation. |
 | **DNS Resolution** | Resolution with caching and concurrent resolver coalescing. |
 | **Cookie APIs** | First-class request/response cookie jar and header helpers for both client and server contexts. |
@@ -494,6 +494,40 @@ pub fn main() !void {
 }
 ```
 
+### Streaming Responses
+
+Handlers can send the response head immediately and stream body chunks as they are produced (for SSE, NDJSON, or any chunked payload). `startSSEStreaming()` sets `Content-Type: text/event-stream; charset=utf-8`; `startRawStreaming(status, headers)` accepts a status and headers (`[]const Header`, a pointer to one, or `httpx.Headers`).
+
+```zig
+fn events(ctx: *httpx.Context) anyerror!httpx.Response {
+    const w = try ctx.startSSEStreaming();
+    for (0..5) |i| {
+        var buf: [64]u8 = undefined;
+        const line = try std.fmt.bufPrint(&buf, "event: tick\ndata: {d}\n\n", .{i});
+        try w.writeAll(line);
+        try w.flush();
+        httpx.clock.sleepMillis(20);
+    }
+    return .{ .status = 200 }; // ignored once streaming has started
+}
+
+fn ndjson(ctx: *httpx.Context) anyerror!httpx.Response {
+    const headers = [_]httpx.router.Header{
+        .{ .name = "Content-Type", .value = "application/x-ndjson" },
+        .{ .name = "Cache-Control", .value = "no-cache" },
+    };
+    const w = try ctx.startRawStreaming(200, headers[0..]);
+    for (0..5) |i| {
+        var buf: [64]u8 = undefined;
+        try w.writeAll(try std.fmt.bufPrint(&buf, "{{\"token\":{d}}}\n", .{i}));
+        try w.flush();
+    }
+    return .{ .status = 200 };
+}
+```
+
+`StreamWriter` exposes `write`, `writeAll`, `writeRaw`, and `flush`. On HTTP/1.1 streamed responses use `Transfer-Encoding: chunked` and end with the terminating zero chunk; on HTTP/1.0 the body is delimited by closing the connection. Streamed connections are never reused and their bodies are not compressed. Writes go directly to the socket, so a slow reader applies backpressure and a client disconnect surfaces as a write error. For a lower-level callback over the same framing, set `Response.stream` (see [`examples/sseStream.zig`](examples/sseStream.zig)).
+
 ### TLS Server
 
 ```zig
@@ -702,6 +736,7 @@ The `examples/` directory contains runnable examples demonstrating all features 
 - [`static_files`](examples/staticFiles.zig) - Static file serving with ETag
 - [`health_check`](examples/healthCheck.zig) - Liveness/readiness probes
 - [`streaming`](examples/streaming.zig) - Chunked transfer and SSE
+- [`sse_stream`](examples/sseStream.zig) - Incremental SSE and NDJSON via `StreamWriter`
 - [`auth_and_errors`](examples/authAndErrors.zig) - Authentication and error handling
 - [`live_static_watcher`](examples/liveStaticWatcher.zig) - Live file watcher and auto-reload
 - [`docs_server`](examples/docsServer.zig) - Swagger UI, ReDoc, Scalar, GraphiQL

@@ -1993,7 +1993,7 @@ test "client produces valid ClientHello" {
     // Starts with handshake type clientHello (0x01)
     try std.testing.expectEqual(@as(u8, 0x01), ch[0]);
     // Body length matches the u24 in header
-    const bodyLen: u24 = @as(u24, @intCast(ch[1])) << 16 | @as(u24, @intCast(ch[2])) << 8 | @as(u24, @intCast(ch[3]));
+    const bodyLen: u24 = (@as(u24, @intCast(ch[1])) << 16) | (@as(u24, @intCast(ch[2])) << 8) | @as(u24, @intCast(ch[3]));
     try std.testing.expectEqual(ch.len - 4, bodyLen);
 }
 
@@ -2622,20 +2622,20 @@ test "X25519MLKEM768 hybrid share is offered first, with x25519 as fallback" {
     // -> compression -> extensions.
     var pos: usize = 34;
     pos += 1 + ch[4 + pos];
-    pos += 2 + (@as(usize, ch[4 + pos]) << 8 | ch[4 + pos + 1]);
+    pos += 2 + ((@as(usize, ch[4 + pos]) << 8) | ch[4 + pos + 1]);
     pos += 1 + ch[4 + pos];
-    const extLenTotal: usize = @as(usize, ch[4 + pos]) << 8 | ch[4 + pos + 1];
+    const extLenTotal: usize = (@as(usize, ch[4 + pos]) << 8) | ch[4 + pos + 1];
     const extEnd = 4 + pos + 2 + extLenTotal;
     pos += 2;
     var found = false;
     while (pos + 4 <= extEnd) {
         const extType = std.mem.readInt(u16, ch[4 + pos ..][0..2], .big);
-        const extLen: usize = @as(usize, ch[4 + pos + 2]) << 8 | ch[4 + pos + 3];
+        const extLen: usize = (@as(usize, ch[4 + pos + 2]) << 8) | ch[4 + pos + 3];
         pos += 4;
         if (extType == @intFromEnum(handshakeMod.ExtensionType.key_share)) {
             found = true;
             const d = ch[4 + pos ..][0..extLen];
-            const listLen: usize = @as(usize, d[0]) << 8 | d[1];
+            const listLen: usize = (@as(usize, d[0]) << 8) | d[1];
             try std.testing.expectEqual(extLen, listLen + 2);
 
             var kp: usize = 2;

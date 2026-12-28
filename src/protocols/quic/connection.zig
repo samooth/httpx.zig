@@ -294,9 +294,9 @@ pub const Connection = struct {
     retirePriorTo: u64 = 0,
 
     // Stream-level flow control and reorder buffers.
-    maxStreamData: std.AutoHashMap(u64, u64) = undefined,
-    recvStreamEnd: std.AutoHashMap(u64, u64) = undefined,
-    streams: std.AutoHashMap(u64, *qstream.Stream) = undefined,
+    maxStreamData: std.AutoHashMapUnmanaged(u64, u64) = undefined,
+    recvStreamEnd: std.AutoHashMapUnmanaged(u64, u64) = undefined,
+    streams: std.AutoHashMapUnmanaged(u64, *qstream.Stream) = undefined,
     maxStreamsBidiRemote: u64 = 0,
     maxStreamsUniRemote: u64 = 0,
 
@@ -321,7 +321,7 @@ pub const Connection = struct {
     queuedControl: std.ArrayList(QueuedControl) = .empty,
     /// Highest stream send offset per stream (new-byte accounting for
     /// connection flow control; resends do not consume window twice).
-    sendStreamEnd: std.AutoHashMap(u64, u64) = undefined,
+    sendStreamEnd: std.AutoHashMapUnmanaged(u64, u64) = undefined,
     /// Limits we advertise (bumped on STREAMS_BLOCKED).
     maxStreamsBidiLocal: u64 = 128,
     maxStreamsUniLocal: u64 = 128,
@@ -408,10 +408,10 @@ pub const Connection = struct {
             .cidLen = @intCast(self.scidLen),
             .cid = self.scid,
         }) catch return error.OutOfMemory;
-        self.maxStreamData = std.AutoHashMap(u64, u64).init(allocator);
-        self.recvStreamEnd = std.AutoHashMap(u64, u64).init(allocator);
-        self.sendStreamEnd = std.AutoHashMap(u64, u64).init(allocator);
-        self.streams = std.AutoHashMap(u64, *qstream.Stream).init(allocator);
+        self.maxStreamData = .empty;
+        self.recvStreamEnd = .empty;
+        self.sendStreamEnd = .empty;
+        self.streams = .empty;
 
         // Local CIDs from OS entropy (8-byte default for the initial
         // handshake). Unpredictable, so an off-path observer cannot use
@@ -438,9 +438,9 @@ pub const Connection = struct {
         self.outbuf.deinit(self.allocator);
         self.peerCids.deinit(self.allocator);
         self.localCids.deinit(self.allocator);
-        self.maxStreamData.deinit();
-        self.recvStreamEnd.deinit();
-        self.sendStreamEnd.deinit();
+        self.maxStreamData.deinit(self.allocator);
+        self.recvStreamEnd.deinit(self.allocator);
+        self.sendStreamEnd.deinit(self.allocator);
         for (self.queuedControl.items) |*q| {
             if (q.ownedReason) |r| self.allocator.free(r);
         }
@@ -450,7 +450,7 @@ pub const Connection = struct {
             sp.*.deinit();
             self.allocator.destroy(sp.*);
         }
-        self.streams.deinit();
+        self.streams.deinit(self.allocator);
         self.ackScratch.deinit(self.allocator);
         self.scratchSent.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -762,7 +762,7 @@ pub const Connection = struct {
         const oldEnd = self.sendStreamEnd.get(sid) orelse 0;
         if (end > oldEnd) {
             self.dataSent +|= end - oldEnd;
-            try self.sendStreamEnd.put(sid, end);
+            try self.sendStreamEnd.put(self.allocator, sid, end);
         }
         var payload = std.ArrayList(u8).empty;
         defer payload.deinit(self.allocator);
@@ -1879,7 +1879,7 @@ pub const Connection = struct {
                         const ns = try self.allocator.create(qstream.Stream);
                         ns.* = qstream.Stream.init(self.allocator, s.id, bidi, initiatorIsSelf);
                         if (self.maxStreamData.get(s.id)) |lim| ns.recvMaxOffset = lim;
-                        try self.streams.put(s.id, ns);
+                        try self.streams.put(self.allocator, s.id, ns);
                         stPtr = ns;
                         if (self.cbs.onNewStream) |cb| cb(self.cbs.ctx, s.id);
                     }
@@ -1903,7 +1903,7 @@ pub const Connection = struct {
                     const oldEnd = self.recvStreamEnd.get(s.id) orelse 0;
                     if (end > oldEnd) {
                         self.dataReceived +|= end - oldEnd;
-                        try self.recvStreamEnd.put(s.id, end);
+                        try self.recvStreamEnd.put(self.allocator, s.id, end);
                     }
                     if (self.dataReceived > self.maxData) return Error.FlowControlViolation;
                     try self.maybeBumpMaxData();
@@ -1930,7 +1930,7 @@ pub const Connection = struct {
                     self.maxDataRemote = m.maximum;
                 },
                 .maxStreamData => |m| {
-                    self.maxStreamData.put(m.streamId, m.maximum) catch return Error.OutOfMemory;
+                    self.maxStreamData.put(self.allocator, m.streamId, m.maximum) catch return Error.OutOfMemory;
                 },
                 .maxStreams => |m| {
                     if (m.bidi) {
@@ -3093,9 +3093,9 @@ test "send stream checked gates windows and accounts once" {
     pair.client.maxDataRemote = 50;
     try std.testing.expectError(Error.SendBlocked, pair.client.sendStreamChecked(4, 0, &data, false, 102));
     pair.client.maxDataRemote = 1 << 20;
-    try pair.client.maxStreamData.put(4, 10);
+    try pair.client.maxStreamData.put(std.testing.allocator, 4, 10);
     try std.testing.expectError(Error.SendBlocked, pair.client.sendStreamChecked(4, 0, &data, false, 103));
-    try pair.client.maxStreamData.put(4, 1 << 20);
+    try pair.client.maxStreamData.put(std.testing.allocator, 4, 1 << 20);
     try pair.client.sendStreamChecked(4, 0, &data, false, 104);
     try std.testing.expectEqual(@as(u64, 200), pair.client.dataSent);
 }

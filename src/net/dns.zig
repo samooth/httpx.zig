@@ -51,7 +51,10 @@ pub const Rcode = enum(u4) {
 
 pub const HEADER_SIZE = 12;
 
-pub const Flags = packed struct(u16) {
+/// DNS header flag bits. Zig 0.18 renamed `packed struct` to `bitpack
+/// struct`, so the layout is spelled out with field-to-bit methods instead of
+/// version-specific syntax.
+pub const Flags = struct {
     qr: u1 = 0,
     opcode: u4 = 0,
     aa: u1 = 0,
@@ -60,6 +63,18 @@ pub const Flags = packed struct(u16) {
     ra: u1 = 0,
     z: u3 = 0,
     rcode: u4 = 0,
+
+    /// Packs the fields the same way the previous `packed struct(u16)` did.
+    pub fn toU16(self: Flags) u16 {
+        return @as(u16, self.qr) |
+            (@as(u16, self.opcode) << 1) |
+            (@as(u16, self.aa) << 5) |
+            (@as(u16, self.tc) << 6) |
+            (@as(u16, self.rd) << 7) |
+            (@as(u16, self.ra) << 8) |
+            (@as(u16, self.z) << 9) |
+            (@as(u16, self.rcode) << 12);
+    }
 };
 
 pub const Header = extern struct {
@@ -298,7 +313,7 @@ pub fn buildQuery(allocator: Allocator, id: u16, name: []const u8, qtype: Record
     var buf = try allocator.alloc(u8, HEADER_SIZE + 4 + maxName);
     errdefer allocator.free(buf);
 
-    const flags: u16 = @as(u16, @bitCast(Flags{})); // rd=1, rest default
+    const flags: u16 = (Flags{}).toU16(); // rd=1, rest default
     const hdr = Header{
         .id = id,
         .flags = flags,

@@ -13,6 +13,7 @@
 //!   - GraphQL Specification Section 5 — Introspection
 
 const std = @import("std");
+const compat = @import("../../common/compat.zig");
 const Allocator = std.mem.Allocator;
 const ast = @import("ast.zig");
 const parserMod = @import("parser.zig");
@@ -110,7 +111,7 @@ pub const Schema = struct {
 
         // Find query or mutation operation
         var opDef: ?ast.OperationDefinition = null;
-        var fragments = std.StringHashMap(ast.FragmentDefinition).init(arena);
+        var fragments: std.StringHashMapUnmanaged(ast.FragmentDefinition) = .empty;
 
         for (doc.definitions) |d| {
             switch (d) {
@@ -118,7 +119,7 @@ pub const Schema = struct {
                     if (opDef == null) opDef = op;
                 },
                 .fragment => |f| {
-                    try fragments.put(f.name, f);
+                    try fragments.put(arena, f.name, f);
                 },
             }
         }
@@ -181,7 +182,7 @@ pub const Schema = struct {
         field: ast.Field,
         parentVal: ?std.json.Value,
         variables: std.json.Value,
-        fragments: *const std.StringHashMap(ast.FragmentDefinition),
+        fragments: *const std.StringHashMapUnmanaged(ast.FragmentDefinition),
         userCtx: ?*anyopaque,
     ) !std.json.Value {
         // Introspection handling
@@ -282,7 +283,7 @@ pub const Schema = struct {
                     return std.json.Value{ .object = outObj };
                 },
                 .array => |arr| {
-                    var outArr = std.json.Array.init(arena);
+                    var outArr = compat.jsonArray(arena);
                     for (arr.items) |elem| {
                         if (elem == .object) {
                             var elemObj = std.json.ObjectMap.init(arena, &.{}, &.{}) catch unreachable;
@@ -294,9 +295,9 @@ pub const Schema = struct {
                                     try elemObj.put(arena, outName, sv);
                                 }
                             }
-                            try outArr.append(std.json.Value{ .object = elemObj });
+                            try compat.jsonArrayAppend(&outArr, arena, std.json.Value{ .object = elemObj });
                         } else {
-                            try outArr.append(elem);
+                            try compat.jsonArrayAppend(&outArr, arena, elem);
                         }
                     }
                     return std.json.Value{ .array = outArr };
@@ -334,9 +335,9 @@ pub const Schema = struct {
             .nullVal => .null,
             .enumVal => |e| .{ .string = e },
             .list => |l| {
-                var arr = std.json.Array.init(arena);
+                var arr = compat.jsonArray(arena);
                 for (l) |item| {
-                    arr.append(self.evaluateValue(arena, item, variables)) catch {};
+                    compat.jsonArrayAppend(&arr, arena, self.evaluateValue(arena, item, variables)) catch {};
                 }
                 return .{ .array = arr };
             },
@@ -366,9 +367,9 @@ pub const Schema = struct {
         }
 
         try sObj.put(arena, "subscriptionType", .null);
-        try sObj.put(arena, "directives", std.json.Value{ .array = std.json.Array.init(arena) });
+        try sObj.put(arena, "directives", std.json.Value{ .array = compat.jsonArray(arena) });
 
-        var typesList = std.json.Array.init(arena);
+        var typesList = compat.jsonArray(arena);
 
         // Add standard built-in scalar types (Int, Float, String, Boolean, ID)
         for ([_][]const u8{ "Int", "Float", "String", "Boolean", "ID" }) |scalarName| {
@@ -382,20 +383,20 @@ pub const Schema = struct {
             try scObj.put(arena, "enumValues", .null);
             try scObj.put(arena, "inputFields", .null);
             try scObj.put(arena, "ofType", .null);
-            try typesList.append(std.json.Value{ .object = scObj });
+            try compat.jsonArrayAppend(&typesList, arena, std.json.Value{ .object = scObj });
         }
 
         // Add Query type
-        try typesList.append(try self.formatIntrospectionType(arena, self.config.query));
+        try compat.jsonArrayAppend(&typesList, arena, try self.formatIntrospectionType(arena, self.config.query));
 
         // Add Mutation type if present
         if (self.config.mutation) |m| {
-            try typesList.append(try self.formatIntrospectionType(arena, m));
+            try compat.jsonArrayAppend(&typesList, arena, try self.formatIntrospectionType(arena, m));
         }
 
         // Add user types
         for (self.config.types) |t| {
-            try typesList.append(try self.formatIntrospectionType(arena, t));
+            try compat.jsonArrayAppend(&typesList, arena, try self.formatIntrospectionType(arena, t));
         }
 
         try sObj.put(arena, "types", std.json.Value{ .array = typesList });
@@ -413,7 +414,7 @@ pub const Schema = struct {
             try tObj.put(arena, "description", .null);
         }
 
-        var fieldsList = std.json.Array.init(arena);
+        var fieldsList = compat.jsonArray(arena);
         for (obj.fields) |f| {
             var fMap = std.json.ObjectMap.init(arena, &.{}, &.{}) catch unreachable;
             try fMap.put(arena, "name", std.json.Value{ .string = f.name });
@@ -431,11 +432,11 @@ pub const Schema = struct {
             try typeRef.put(arena, "ofType", .null);
             try fMap.put(arena, "type", std.json.Value{ .object = typeRef });
 
-            try fMap.put(arena, "args", std.json.Value{ .array = std.json.Array.init(arena) });
-            try fieldsList.append(std.json.Value{ .object = fMap });
+            try fMap.put(arena, "args", std.json.Value{ .array = compat.jsonArray(arena) });
+            try compat.jsonArrayAppend(&fieldsList, arena, std.json.Value{ .object = fMap });
         }
         try tObj.put(arena, "fields", std.json.Value{ .array = fieldsList });
-        try tObj.put(arena, "interfaces", std.json.Value{ .array = std.json.Array.init(arena) });
+        try tObj.put(arena, "interfaces", std.json.Value{ .array = compat.jsonArray(arena) });
         try tObj.put(arena, "possibleTypes", .null);
         try tObj.put(arena, "enumValues", .null);
         try tObj.put(arena, "inputFields", .null);
@@ -449,8 +450,8 @@ pub const Schema = struct {
         var errObj = std.json.ObjectMap.init(arena, &.{}, &.{}) catch unreachable;
         try errObj.put(arena, "message", std.json.Value{ .string = msg });
 
-        var errsList = std.json.Array.init(arena);
-        try errsList.append(std.json.Value{ .object = errObj });
+        var errsList = compat.jsonArray(arena);
+        try compat.jsonArrayAppend(&errsList, arena, std.json.Value{ .object = errObj });
 
         var resObj = std.json.ObjectMap.init(arena, &.{}, &.{}) catch unreachable;
         try resObj.put(arena, "errors", std.json.Value{ .array = errsList });

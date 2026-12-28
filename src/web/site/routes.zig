@@ -304,7 +304,7 @@ fn freePending(allocator: Allocator, p: Pending) void {
 
 /// Builds one owned candidate from a logical file path.
 /// Returns null for skipped non-page files; errors loudly otherwise.
-fn buildOne(allocator: Allocator, file: []const u8, options: Options, customs: *std.StringHashMap(CustomRoute)) !?Pending {
+fn buildOne(allocator: Allocator, file: []const u8, options: Options, customs: *std.StringHashMapUnmanaged(CustomRoute)) !?Pending {
     if (!looksHtml(file)) return null;
     var parsed = parseFile(allocator, file, options.indexBase) catch |err| switch (err) {
         error.InvalidFilePath => return error.InvalidFilePath,
@@ -410,9 +410,9 @@ pub fn buildRoutes(allocator: Allocator, files: []const []const u8, options: Opt
         }
     }.less);
 
-    var customs = std.StringHashMap(CustomRoute).init(allocator);
-    defer customs.deinit();
-    for (options.custom) |c| try customs.put(c.file, c);
+    var customs: std.StringHashMapUnmanaged(CustomRoute) = .empty;
+    defer customs.deinit(allocator);
+    for (options.custom) |c| try customs.put(allocator, c.file, c);
 
     var routes: std.ArrayList(FileRoute) = .empty;
     errdefer {
@@ -429,8 +429,8 @@ pub fn buildRoutes(allocator: Allocator, files: []const []const u8, options: Opt
         collisions.deinit(allocator);
     }
     // Claimed final route strings -> entry index (borrowed slices).
-    var byKey = std.StringHashMap(usize).init(allocator);
-    defer byKey.deinit();
+    var byKey: std.StringHashMapUnmanaged(usize) = .empty;
+    defer byKey.deinit(allocator);
     // Dynamic shape keys -> entry index (owned shape strings).
     var shapes: ShapeList = .empty;
     defer {
@@ -456,7 +456,7 @@ pub fn buildRoutes(allocator: Allocator, files: []const []const u8, options: Opt
     };
 }
 
-fn collectFoe(byKey: *std.StringHashMap(usize), key: []const u8, foes: *[9]usize, count: *usize) void {
+fn collectFoe(byKey: *std.StringHashMapUnmanaged(usize), key: []const u8, foes: *[9]usize, count: *usize) void {
     if (byKey.get(key)) |idx| {
         for (foes[0..count.*]) |e| if (e == idx) return;
         if (count.* < foes.len) {
@@ -480,7 +480,7 @@ fn placeCandidate(
     allocator: Allocator,
     routes: *std.ArrayList(FileRoute),
     collisions: *std.ArrayList(Collision),
-    byKey: *std.StringHashMap(usize),
+    byKey: *std.StringHashMapUnmanaged(usize),
     shapes: *ShapeList,
     pend: Pending,
 ) !void {
@@ -527,9 +527,9 @@ fn placeCandidate(
             .isIndex = pend.isIndex,
             .rank = pend.rank,
         });
-        try byKey.put(pend.clean, idx);
-        if (pend.ext) |e| try byKey.put(e, idx);
-        for (pend.aliases) |a| try byKey.put(a, idx);
+        try byKey.put(allocator, pend.clean, idx);
+        if (pend.ext) |e| try byKey.put(allocator, e, idx);
+        for (pend.aliases) |a| try byKey.put(allocator, a, idx);
         try shapes.append(allocator, .{ .shape = try shapeKey(allocator, pend.clean), .idx = idx });
         return;
     }
@@ -586,9 +586,9 @@ fn placeCandidate(
         .isIndex = pend.isIndex,
         .rank = pend.rank,
     });
-    try byKey.put(pend.clean, idx);
-    if (pend.ext) |e| try byKey.put(e, idx);
-    for (pend.aliases) |a| try byKey.put(a, idx);
+    try byKey.put(allocator, pend.clean, idx);
+    if (pend.ext) |e| try byKey.put(allocator, e, idx);
+    for (pend.aliases) |a| try byKey.put(allocator, a, idx);
     try shapes.append(allocator, .{ .shape = try shapeKey(allocator, pend.clean), .idx = idx });
 }
 
@@ -692,7 +692,7 @@ test "routes: rejects structural hazards loudly" {
 fn evictAt(
     allocator: Allocator,
     routes: *std.ArrayList(FileRoute),
-    byKey: *std.StringHashMap(usize),
+    byKey: *std.StringHashMapUnmanaged(usize),
     shapes: *ShapeList,
     idx: usize,
 ) void {

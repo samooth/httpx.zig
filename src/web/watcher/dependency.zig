@@ -16,13 +16,13 @@ const sync = @import("../../common/sync.zig");
 pub const DependencyGraph = struct {
     allocator: Allocator,
     /// dependency -> set of dependents, e.g. "base.html" -> {"index.html"}.
-    dependents: std.StringHashMap(std.StringHashMap(void)),
+    dependents: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged(void)),
     mu: sync.Spinlock = .{},
 
     pub fn init(allocator: Allocator) DependencyGraph {
         return .{
             .allocator = allocator,
-            .dependents = std.StringHashMap(std.StringHashMap(void)).init(allocator),
+            .dependents = .empty,
         };
     }
 
@@ -33,31 +33,31 @@ pub const DependencyGraph = struct {
             var inner = entry.value_ptr.*;
             var jt = inner.iterator();
             while (jt.next()) |j| self.allocator.free(j.key_ptr.*);
-            inner.deinit();
+            inner.deinit(self.allocator);
         }
-        self.dependents.deinit();
+        self.dependents.deinit(self.allocator);
     }
 
     /// Records that `dependent` depends on `dependency`.
     pub fn addEdge(self: *DependencyGraph, dependent: []const u8, dependency: []const u8) !void {
         self.mu.lock();
         defer self.mu.unlock();
-        const gop = try self.dependents.getOrPut(dependency);
+        const gop = try self.dependents.getOrPut(self.allocator, dependency);
         if (!gop.found_existing) {
             gop.key_ptr.* = try self.allocator.dupe(u8, dependency);
-            gop.value_ptr.* = std.StringHashMap(void).init(self.allocator);
+            gop.value_ptr.* = .empty;
         }
         errdefer {
             if (!gop.found_existing) {
                 self.allocator.free(gop.key_ptr.*);
-                gop.value_ptr.deinit();
+                gop.value_ptr.deinit(self.allocator);
                 _ = self.dependents.remove(dependency);
             }
         }
         if (gop.value_ptr.contains(dependent)) return;
         const owned = try self.allocator.dupe(u8, dependent);
         errdefer self.allocator.free(owned);
-        try gop.value_ptr.put(owned, {});
+        try gop.value_ptr.put(self.allocator, owned, {});
     }
 
     /// Replaces the outgoing edges of `path` (its own dependencies) with a
@@ -74,22 +74,22 @@ pub const DependencyGraph = struct {
             }
         }
         for (deps) |dep| {
-            const gop = try self.dependents.getOrPut(dep);
+            const gop = try self.dependents.getOrPut(self.allocator, dep);
             if (!gop.found_existing) {
                 gop.key_ptr.* = try self.allocator.dupe(u8, dep);
-                gop.value_ptr.* = std.StringHashMap(void).init(self.allocator);
+                gop.value_ptr.* = .empty;
             }
             errdefer {
                 if (!gop.found_existing) {
                     self.allocator.free(gop.key_ptr.*);
-                    gop.value_ptr.deinit();
+                    gop.value_ptr.deinit(self.allocator);
                     _ = self.dependents.remove(dep);
                 }
             }
             if (gop.value_ptr.contains(path)) continue;
             const owned = try self.allocator.dupe(u8, path);
             errdefer self.allocator.free(owned);
-            try gop.value_ptr.put(owned, {});
+            try gop.value_ptr.put(self.allocator, owned, {});
         }
     }
 
@@ -102,7 +102,7 @@ pub const DependencyGraph = struct {
             var inner = kv.value;
             var it = inner.iterator();
             while (it.next()) |entry| self.allocator.free(entry.key_ptr.*);
-            inner.deinit();
+            inner.deinit(self.allocator);
         }
         var it = self.dependents.iterator();
         while (it.next()) |entry| {
@@ -117,8 +117,8 @@ pub const DependencyGraph = struct {
     pub fn affectedSet(self: *DependencyGraph, allocator: Allocator, path: []const u8) ![][]const u8 {
         self.mu.lock();
         defer self.mu.unlock();
-        var seen = std.StringHashMap(void).init(allocator);
-        defer seen.deinit();
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(allocator);
         var queue = std.ArrayList([]const u8).empty;
         defer queue.deinit(allocator);
         var out = std.ArrayList([]const u8).empty;
@@ -130,7 +130,7 @@ pub const DependencyGraph = struct {
         while (queue.items.len > 0) {
             const cur = queue.pop().?;
             if (seen.contains(cur)) continue;
-            try seen.put(cur, {});
+            try seen.put(allocator, cur, {});
             try out.append(allocator, try allocator.dupe(u8, cur));
             if (self.dependents.get(cur)) |deps| {
                 var it = deps.iterator();

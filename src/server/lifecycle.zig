@@ -23,6 +23,7 @@ const routerMod = @import("../web/router/router.zig");
 const Router = routerMod.Router;
 const Context = routerMod.Context;
 const Response = routerMod.Response;
+pub const StreamWriter = routerMod.StreamWriter;
 const StreamFn = routerMod.StreamFn;
 const Method = @import("../common/method.zig").Method;
 const docs = @import("../web/docs/docs.zig");
@@ -1560,6 +1561,12 @@ pub const Server = struct {
             queryPart = q;
         }
 
+        var streamState = CtxStream{
+            .conn = conn,
+            .arena = arena,
+            .minor = reqHead.minorVersion,
+            .chunked = reqHead.minorVersion >= 1,
+        };
         var ctx = Context{
             .allocator = arena,
             .io = self.io,
@@ -1570,8 +1577,20 @@ pub const Server = struct {
             .body = body,
             .isTls = isTlsConn,
             .trustForwarded = self.cfg.trustForwardedHeaders,
+            // HEAD has no body to stream; other transports leave this null.
+            .stream = if (isHead) null else CtxStream.writer(&streamState),
         };
         const res: Response = self.router.dispatch(&ctx);
+
+        // A handler that started a stream already sent its head: finish the
+        // framing and drop the returned Response.
+        if (ctx.streamStarted) {
+            if (reqHead.minorVersion >= 1) _ = conn.writeAll("0\r\n\r\n") catch 0;
+            const durNs: u64 = @intCast(@max(0, (clock.millisNow() -| t0) * 1_000_000));
+            self.metricsRegistry.recordResponseFull(ctx.streamStatus, durNs, streamState.bytes);
+            self.emitAccess(reqHead.method, reqHead.path, ctx.streamStatus, body.len, streamState.bytes, t0);
+            return false;
+        }
 
         // A streamed body has no Content-Length and may be cut short by an
         // error, so the connection is not reused afterwards.
@@ -1727,6 +1746,76 @@ pub const Server = struct {
         if (chunked) try conn.writeAll("0\r\n\r\n");
         return headBytes.items.len + sink.bytes + (if (chunked) @as(usize, 5) else 0);
     }
+
+    /// Handler-facing streaming state installed into the Context.
+    ///
+    /// Writes go directly to the connection from the serving thread, so one
+    /// handler streams at a time and no locking is needed. On HTTP/1.1 body
+    /// bytes are chunk-framed; on HTTP/1.0 the closing connection delimits
+    /// them.
+    const CtxStream = struct {
+        conn: StreamConn,
+        arena: Allocator,
+        minor: u8,
+        chunked: bool,
+        bytes: usize = 0,
+
+        fn cast(p: ?*anyopaque) *CtxStream {
+            return @ptrCast(@alignCast(p.?));
+        }
+
+        fn writer(p: ?*anyopaque) routerMod.StreamWriter {
+            return .{
+                .ctx = p,
+                .writeFn = write,
+                .writeAllFn = writeAll,
+                .flushFn = flush,
+                .headFn = writeHead,
+            };
+        }
+
+        fn writeHead(p: ?*anyopaque, status: u16, headers: []const routerMod.Header) anyerror!void {
+            const self = cast(p);
+            const reason: []const u8 = if (writerMod.reasonPhrase(status).len > 0)
+                writerMod.reasonPhrase(status)
+            else
+                reasonFor(status);
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(self.arena);
+            try out.appendSlice(self.arena, try std.fmt.allocPrint(self.arena, "HTTP/1.{d} {d} {s}\r\n", .{ self.minor, status, reason }));
+            for (headers) |h| {
+                try out.appendSlice(self.arena, try std.fmt.allocPrint(self.arena, "{s}: {s}\r\n", .{ h.name, h.value }));
+            }
+            try out.appendSlice(self.arena, "Connection: close\r\n");
+            if (self.chunked) try out.appendSlice(self.arena, "Transfer-Encoding: chunked\r\n");
+            try out.appendSlice(self.arena, "\r\n");
+            try self.conn.writeAll(out.items);
+        }
+
+        fn write(p: ?*anyopaque, data: []const u8) anyerror!usize {
+            try writeAll(p, data);
+            return data.len;
+        }
+
+        fn writeAll(p: ?*anyopaque, data: []const u8) anyerror!void {
+            const self = cast(p);
+            if (data.len == 0) return;
+            if (self.chunked) {
+                var hdr: [18]u8 = undefined;
+                const h = std.fmt.bufPrint(&hdr, "{x}\r\n", .{data.len}) catch unreachable;
+                try self.conn.writeAll(h);
+                try self.conn.writeAll(data);
+                try self.conn.writeAll("\r\n");
+            } else {
+                try self.conn.writeAll(data);
+            }
+            self.bytes += data.len;
+        }
+
+        fn flush(_: ?*anyopaque) anyerror!void {
+            // Writes are unbuffered: each one already reached the socket.
+        }
+    };
 
     /// `std.Io.Writer` over the connection. On HTTP/1.1 every write is
     /// chunk-framed; on HTTP/1.0 bytes go out raw and the closing connection
@@ -2812,4 +2901,152 @@ test "streaming producer sees an error when the client disconnects" {
         clock.sleepMillis(1);
     }
     try std.testing.expect(g_stream_error.load(.acquire));
+}
+
+fn ctxSseHandler(ctx: *Context) anyerror!Response {
+    const w = try ctx.startSSEStreaming();
+    try w.writeAll("data: hello\n\n");
+    try w.flush();
+    try w.writeAll("data: world\n\n");
+    // Once streaming started the returned Response is ignored.
+    return .{ .status = 200 };
+}
+
+test "handler streams SSE through the Context API" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.get("/sse", ctxSseHandler, .{});
+
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    defer client.close();
+    try client.writeAll("GET /sse HTTP/1.1\r\nHost: x\r\n\r\n");
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    var buf: [2048]u8 = undefined;
+    while (true) {
+        const n = client.read(&buf) catch break;
+        if (n == 0) break;
+        try out.appendSlice(a, buf[0..n]);
+    }
+
+    const got = out.items;
+    try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+    try std.testing.expect(std.mem.indexOf(u8, got, "Content-Type: text/event-stream") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "Transfer-Encoding: chunked") != null);
+    const hello = std.mem.indexOf(u8, got, "data: hello").?;
+    const world = std.mem.indexOf(u8, got, "data: world").?;
+    try std.testing.expect(hello < world);
+    try std.testing.expect(std.mem.endsWith(u8, got, "0\r\n\r\n"));
+}
+
+fn ctxNdjsonHandler(ctx: *Context) anyerror!Response {
+    var headers = @import("../common/headers.zig").Headers.init(ctx.allocator);
+    defer headers.deinit();
+    try headers.append("Content-Type", "application/x-ndjson");
+    try headers.append("Cache-Control", "no-cache");
+    const w = try ctx.startRawStreaming(201, &headers);
+    try w.writeAll("{\"token\":1}\n");
+    try w.writeRaw("{\"token\":2}\n");
+    if (try w.write("!") != 1) return error.ShortWrite;
+    return .{ .status = 200 };
+}
+
+test "handler streams raw NDJSON through the Context API" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.get("/ndjson", ctxNdjsonHandler, .{});
+
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    defer client.close();
+    try client.writeAll("GET /ndjson HTTP/1.1\r\nHost: x\r\n\r\n");
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    var buf: [2048]u8 = undefined;
+    while (true) {
+        const n = client.read(&buf) catch break;
+        if (n == 0) break;
+        try out.appendSlice(a, buf[0..n]);
+    }
+
+    const got = out.items;
+    try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 201 Created\r\n"));
+    try std.testing.expect(std.mem.indexOf(u8, got, "Content-Type: application/x-ndjson\r\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "Cache-Control: no-cache\r\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "Transfer-Encoding: chunked\r\n") != null);
+    // Each write is its own chunk: 12-byte JSON lines and a 1-byte raw write.
+    try std.testing.expect(std.mem.endsWith(u8, got, "c\r\n{\"token\":1}\n\r\nc\r\n{\"token\":2}\n\r\n1\r\n!\r\n0\r\n\r\n"));
+}
+
+var g_ctx_stream_error: std.atomic.Value(bool) = .init(false);
+
+fn ctxFailingProducer(ctx: *Context) anyerror!Response {
+    const w = try ctx.startRawStreaming(200, &.{
+        .{ .name = "Content-Type", .value = "application/octet-stream" },
+    });
+    const big = @as([64 * 1024]u8, @splat('x'));
+    var i: usize = 0;
+    while (i < 100) : (i += 1) {
+        w.writeAll(&big) catch |e| {
+            g_ctx_stream_error.store(true, .release);
+            return e;
+        };
+    }
+    return error.NeverFailed;
+}
+
+test "Context streaming producer sees an error when the client disconnects" {
+    const a = std.testing.allocator;
+    var ctx = tcp.IoContext.init(a) catch return;
+    defer ctx.deinit();
+    g_ctx_stream_error.store(false, .release);
+
+    var srv = Server.init(a, ctx.io, .{ .port = 0, .enableDocs = false, .maxConnections = 1 }) catch return;
+    defer srv.deinit();
+    try srv.router.get("/big", ctxFailingProducer, .{});
+
+    const Runner = struct {
+        fn run(s: *Server) void {
+            s.run();
+        }
+    };
+    const t = std.Thread.spawn(.{}, Runner.run, .{&srv}) catch return;
+    defer t.join();
+
+    var client = tcp.connect(ctx.io, "127.0.0.1", srv.localPort()) catch return;
+    try client.writeAll("GET /big HTTP/1.1\r\nHost: x\r\n\r\n");
+    var buf: [1024]u8 = undefined;
+    _ = client.read(&buf) catch {};
+    client.close();
+
+    var waited: usize = 0;
+    while (waited < 5000 and !g_ctx_stream_error.load(.acquire)) : (waited += 1) {
+        clock.sleepMillis(1);
+    }
+    try std.testing.expect(g_ctx_stream_error.load(.acquire));
 }

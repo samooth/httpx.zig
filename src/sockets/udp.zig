@@ -56,8 +56,12 @@ pub const UdpSocket = struct {
     /// where a quiet peer could stall the caller forever.
     pub fn receive(self: *UdpSocket, buffer: []u8) !struct { data: []const u8, from: net.IpAddress } {
         const msg = self.socket.receive(self.io, buffer) catch |err| switch (err) {
-            error.ConnectionResetByPeer, error.PortUnreachable => return error.ConnectionReset,
-            else => return error.ReadFailed,
+            error.ConnectionResetByPeer => return error.ConnectionReset,
+            else => {
+                // PortUnreachable was removed from the UDP receive error set in 0.18.
+                if (std.mem.eql(u8, @errorName(err), "PortUnreachable")) return error.ConnectionReset;
+                return error.ReadFailed;
+            },
         };
         return .{ .data = msg.data, .from = msg.from };
     }

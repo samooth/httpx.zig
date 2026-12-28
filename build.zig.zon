@@ -13,12 +13,12 @@
             .hash = "brotli-0.0.3-utAAyA5eCQBa7TAB_5_7NAgGi_9vbbwwvuFtsD4E5KIx",
         },
         .env = .{
-            .url = "https://github.com/samooth/env.zig/archive/refs/tags/0.0.2-dual.1.tar.gz",
-            .hash = "env-0.0.2-TMsAe_C3AgDMgYt0b0Oa9G3akzoADp4wA8Rtn2IFz4zQ",
+            .url = "https://github.com/samooth/env.zig/archive/refs/tags/0.0.2-dual.2.tar.gz",
+            .hash = "env-0.0.2-TMsAezK7AgAjX1X5eoOfbaeBcAORjc4dUnxNRlMyL8rp",
         },
         .loaders = .{
-            .url = "https://github.com/samooth/loaders.zig/archive/refs/tags/0.0.6-dual.1.tar.gz",
-            .hash = "loaders-0.0.6-lPpNad5mAgDu8MXCUCAdtfLYtAJxHcxYfEtR-GOSvRpw",
+            .url = "https://github.com/samooth/loaders.zig/archive/refs/tags/0.0.6-dual.2.tar.gz",
+            .hash = "loaders-0.0.6-lPpNad5mAgCcGAsEP8s07WhlOBOslBRYgyyLijp8K6gX",
         },
         .treesitter = .{
             .url = "https://github.com/samooth/tree-sitter.zig/archive/refs/tags/0.0.1-dual.1.tar.gz",

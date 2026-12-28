@@ -11,6 +11,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const compat = @import("../../common/compat.zig");
 
 const EVFILT_VNODE: i16 = -4;
 const EV_ADD: u16 = 0x0001;
@@ -55,7 +56,7 @@ pub const Backend = struct {
     /// udata index -> watched directory (fd stays open for the watch).
     dirs: std.ArrayList(WatchedDir),
     /// path -> index in dirs (owned keys for lookup).
-    byPath: std.StringHashMap(usize),
+    byPath: std.StringHashMapUnmanaged(usize),
     dirty: bool = false,
 
     pub fn init(allocator: Allocator, io: std.Io, root: []const u8) !Backend {
@@ -63,7 +64,7 @@ pub const Backend = struct {
             .allocator = allocator,
             .io = io,
             .dirs = std.ArrayList(WatchedDir).empty,
-            .byPath = std.StringHashMap(usize).init(allocator),
+            .byPath = .empty,
         };
         errdefer self.deinit();
         self.kq = std.c.kqueue();
@@ -80,7 +81,7 @@ pub const Backend = struct {
         self.dirs.deinit(self.allocator);
         // byPath keys borrow dirs[].path (no separate allocation),
         // so only the table itself is released here.
-        self.byPath.deinit();
+        self.byPath.deinit(self.allocator);
         if (self.kq >= 0) {
             _ = close(self.kq);
             self.kq = -1;
@@ -105,7 +106,7 @@ pub const Backend = struct {
             _ = close(fd);
             return;
         };
-        self.byPath.put(ownedPath, idx) catch {
+        self.byPath.put(self.allocator, ownedPath, idx) catch {
             _ = self.dirs.pop();
             self.allocator.free(ownedPath);
             _ = close(fd);
@@ -136,7 +137,7 @@ pub const Backend = struct {
         var dir = cwd.openDir(self.io, root, .{ .iterate = true }) catch return;
         defer dir.close(self.io);
         var walker = dir.walk(self.allocator) catch return;
-        defer walker.deinit();
+        defer compat.walkerDeinit(&walker, self.io);
         while (walker.next(self.io) catch null) |entry| {
             if (entry.kind != .directory) continue;
             if (entry.path.len > 512) continue;

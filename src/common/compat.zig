@@ -7,6 +7,7 @@
 //! rest of the tree keep iterating fields uniformly.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const StructField = struct { name: [:0]const u8, type: type, default_value_ptr: ?*const anyopaque = null };
 pub const EnumField = struct { name: [:0]const u8, value: comptime_int };
@@ -60,6 +61,37 @@ pub fn indexOfIgnoreCase(haystack: []const u8, needle: []const u8) ?usize {
 pub fn pointerIsConst(comptime T: type) bool {
     const info = @typeInfo(T).pointer;
     return if (@hasField(@TypeOf(info), "is_const")) info.is_const else info.attrs.@"const";
+}
+
+/// ASCII uppercase copy into `out`, independent of the `std.ascii.upperString`
+/// signature change in Zig 0.18 (returned slice -> void).
+pub fn upperString(out: []u8, input: []const u8) []const u8 {
+    const n = @min(out.len, input.len);
+    for (input[0..n], 0..) |c, i| out[i] = std.ascii.toUpper(c);
+    return out[0..n];
+}
+
+/// `std.json.Array` was a managed list up to Zig 0.17 and became an
+/// unmanaged `ArrayList` in 0.18. These helpers hide the append/init split.
+pub fn jsonArray(allocator: std.mem.Allocator) std.json.Array {
+    return if (comptime @hasDecl(std.json.Array, "empty")) .empty else std.json.Array.init(allocator);
+}
+
+pub fn jsonArrayAppend(arr: *std.json.Array, allocator: std.mem.Allocator, value: std.json.Value) !void {
+    if (comptime @hasDecl(std.json.Array, "empty")) {
+        try arr.append(allocator, value);
+    } else {
+        try arr.append(value);
+    }
+}
+
+/// `std.Io.Dir.Walker.deinit` takes the `Io` explicitly in Zig 0.18+.
+pub fn walkerDeinit(walker: anytype, io: std.Io) void {
+    if (comptime builtin.zig_version.major == 0 and builtin.zig_version.minor >= 18) {
+        walker.deinit(io);
+    } else {
+        walker.deinit();
+    }
 }
 
 test "compat: field views agree with the compiler" {

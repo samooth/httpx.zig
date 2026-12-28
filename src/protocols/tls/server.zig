@@ -829,15 +829,15 @@ pub const Server = struct {
             if (buf[5] != @intFromEnum(handshakeMod.HandshakeType.client_hello)) {
                 return error.TlsHandshakeFailed;
             }
-            const bodyLen: u24 = @as(u24, @intCast(buf[6])) << 16 |
-                @as(u24, @intCast(buf[7])) << 8 |
+            const bodyLen: u24 = (@as(u24, @intCast(buf[6])) << 16) |
+                (@as(u24, @intCast(buf[7])) << 8) |
                 @as(u24, @intCast(buf[8]));
             if (bodyLen > maxHandshakeBody or 5 + 4 + bodyLen > totalRead) return error.TlsHandshakeFailed;
             return .{ .offset = 5, .bodyLen = bodyLen };
         } else if (buf[0] == @intFromEnum(handshakeMod.HandshakeType.client_hello)) {
             // Raw Handshake framing without record layer.
-            const bodyLen: u24 = @as(u24, @intCast(buf[1])) << 16 |
-                @as(u24, @intCast(buf[2])) << 8 |
+            const bodyLen: u24 = (@as(u24, @intCast(buf[1])) << 16) |
+                (@as(u24, @intCast(buf[2])) << 8) |
                 @as(u24, @intCast(buf[3]));
             if (bodyLen > maxHandshakeBody) return error.TlsHandshakeFailed;
             while (totalRead < 4 + bodyLen) {

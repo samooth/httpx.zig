@@ -42,7 +42,14 @@ fn embedDir(b: *std.Build, exe: *std.Build.Step.Compile, httpxModule: *std.Build
     var root = cwd.openDir(io, rootDir, .{ .iterate = true }) catch return;
     defer root.close(io);
     var walker = root.walk(allocator) catch return;
-    defer walker.deinit();
+    defer {
+        // Zig 0.18 made the walker take the build's Io explicitly.
+        if (comptime builtin.zig_version.major == 0 and builtin.zig_version.minor >= 18) {
+            walker.deinit(io);
+        } else {
+            walker.deinit();
+        }
+    }
     while (walker.next(io) catch null) |entry| {
         if (entry.kind != .file) continue;
         var p = allocator.dupe(u8, entry.path) catch return;
@@ -105,7 +112,15 @@ const dep_names = [_][]const u8{ "zstd", "brotli", "env", "loaders", "treesitter
 
 /// Wires the third-party imports httpx.zig expects into `m`.
 fn addHttpxImports(m: *std.Build.Module, deps: []const *std.Build.Module) void {
-    for (dep_names, deps) |name, dep| m.addImport(name, dep);
+    for (dep_names, deps) |name, dep| {
+        // Zig 0.18 rejects combining a compilation that links libc with a
+        // module that explicitly sets `.link_libc = false` (and vice versa).
+        // Let every dependency inherit the compilation's choice instead.
+        if (comptime builtin.zig_version.major == 0 and builtin.zig_version.minor >= 18) {
+            dep.link_libc = null;
+        }
+        m.addImport(name, dep);
+    }
 }
 
 /// Creates the httpx root module (src/httpx.zig) with its third-party

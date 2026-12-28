@@ -5,6 +5,7 @@
 //! control replies, passive data connections, command validation, and cleanup.
 
 const std = @import("std");
+const compat = @import("../../common/compat.zig");
 const Allocator = std.mem.Allocator;
 const tcp = @import("../../sockets/tcp.zig");
 const addressMod = @import("../../net/address.zig");
@@ -181,7 +182,7 @@ const Session = struct {
         const src = line[0 .. split orelse line.len];
         const buf = self.allocator.alloc(u8, src.len) catch return error.OutOfMemory;
         defer self.allocator.free(buf);
-        const name = std.ascii.upperString(buf, src);
+        const name = compat.upperString(buf, src);
         const arg = if (split) |i| std.mem.trim(u8, line[i + 1 ..], " ") else "";
         if (std.mem.eql(u8, name, "QUIT")) {
             try self.reply("221 Goodbye");
@@ -298,7 +299,7 @@ const Session = struct {
     /// there is no downgrade back to plaintext.
     fn doAuth(self: *Session, arg: []const u8) Error!bool {
         var upper: [8]u8 = undefined;
-        const mechanism = if (arg.len <= upper.len) std.ascii.upperString(upper[0..arg.len], arg) else "";
+        const mechanism = if (arg.len <= upper.len) compat.upperString(upper[0..arg.len], arg) else "";
         if (!std.mem.eql(u8, mechanism, "TLS")) {
             try self.reply("502 Unsupported AUTH mechanism");
             return true;
@@ -336,7 +337,7 @@ const Session = struct {
             return true;
         }
         var upper: [8]u8 = undefined;
-        const level = if (arg.len <= upper.len) std.ascii.upperString(upper[0..arg.len], arg) else "";
+        const level = if (arg.len <= upper.len) compat.upperString(upper[0..arg.len], arg) else "";
         if (std.mem.eql(u8, level, "P")) {
             self.protPrivate = true;
             try self.reply("200 Protection set to Private");

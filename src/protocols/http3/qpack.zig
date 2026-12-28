@@ -949,7 +949,7 @@ pub const Decoder = struct {
         streamId: u64,
         ackOut: ?*std.ArrayList(u8),
     ) Error![]FieldLine {
-        if (data.len > std.math.add(u64, self.maxFieldSectionSize, 16) catch std.math.maxInt(u64)) {
+        if (data.len > (std.math.add(u64, self.maxFieldSectionSize, 16) catch std.math.maxInt(u64))) {
             return Error.InvalidInstruction;
         }
         var offset: usize = 0;

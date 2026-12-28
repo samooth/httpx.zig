@@ -26,6 +26,79 @@ pub fn contextNext(ctx: *Context) anyerror!Response {
 /// A single extra response header (name excludes the trailing colon).
 pub const Header = struct { name: []const u8, value: []const u8 };
 
+/// Incremental response writer handed to a handler by the serving
+/// transport.
+///
+/// It mirrors the httpx 0.1.9 `StreamWriter` surface (`write`, `writeAll`,
+/// `writeRaw`) so existing streaming handlers keep working, and it is the
+/// writer returned by `Context.startSSEStreaming` /
+/// `Context.startRawStreaming`. Writes go straight to the connection: they
+/// block while the socket does (backpressure) and fail once the peer is gone.
+/// The type is a small value: copying it is fine, the state lives behind
+/// `ctx`.
+pub const StreamWriter = struct {
+    ctx: ?*anyopaque,
+    /// Writes body bytes with transport framing (chunked on HTTP/1.1).
+    writeFn: *const fn (?*anyopaque, []const u8) anyerror!usize,
+    writeAllFn: *const fn (?*anyopaque, []const u8) anyerror!void,
+    flushFn: *const fn (?*anyopaque) anyerror!void,
+    /// Writes the response head for a status and header list.
+    headFn: *const fn (?*anyopaque, u16, []const Header) anyerror!void,
+
+    pub fn write(self: StreamWriter, data: []const u8) !usize {
+        return self.writeFn(self.ctx, data);
+    }
+
+    pub fn writeAll(self: StreamWriter, data: []const u8) !void {
+        return self.writeAllFn(self.ctx, data);
+    }
+
+    /// Kept for 0.1.9 compatibility: after the head, `writeRaw` is the same
+    /// bytes on the wire as `writeAll` (the transport framing is transparent).
+    pub fn writeRaw(self: StreamWriter, data: []const u8) !void {
+        return self.writeAllFn(self.ctx, data);
+    }
+
+    pub fn flush(self: StreamWriter) !void {
+        return self.flushFn(self.ctx);
+    }
+};
+
+/// Normalizes the several header-list spellings callers use: a slice of
+/// `Header`, a pointer to one, an array, `Headers`, or a pointer to
+/// `Headers` (the 0.1.9 style). Structurally different header types (for
+/// example `httpx.Headers.entries`) are copied into the request arena.
+fn headerSlice(allocator: Allocator, h: anytype) ![]const Header {
+    const T = @TypeOf(h);
+    return switch (@typeInfo(T)) {
+        .null => &.{},
+        .optional => if (h) |v| headerSlice(allocator, v) else &.{},
+        .pointer => |p| if (p.size == .slice) copyHeaders(allocator, h) else headerSlice(allocator, h.*),
+        .array => copyHeaders(allocator, h[0..]),
+        .@"struct" => blk: {
+            if (@hasField(T, "entries")) break :blk headerSlice(allocator, h.entries.items);
+            if (@hasField(T, "name") and @hasField(T, "value")) {
+                const out = try allocator.alloc(Header, 1);
+                out[0] = .{ .name = h.name, .value = h.value };
+                break :blk out;
+            }
+            break :blk &.{};
+        },
+        else => &.{},
+    };
+}
+
+fn copyHeaders(allocator: Allocator, items: anytype) ![]const Header {
+    if (items.len == 0) return &.{};
+    const Elem = @typeInfo(@TypeOf(items)).pointer.child;
+    if (comptime Elem == Header) return items;
+    const out = try allocator.alloc(Header, items.len);
+    for (items, 0..) |item, i| {
+        out[i] = .{ .name = item.name, .value = item.value };
+    }
+    return out;
+}
+
 pub const Context = struct {
     /// Per-request scratch allocator. Dynamic response content (bodies,
     /// header arrays) MUST come from here; the transport resets it after the
@@ -60,6 +133,39 @@ pub const Context = struct {
     isTls: bool = false,
     /// Whether reverse proxy forwarded headers (X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host) are trusted.
     trustForwarded: bool = false,
+    /// Set by the serving transport so handlers can stream a response.
+    /// Null when the transport cannot stream (HTTP/2, HTTP/3, HEAD).
+    stream: ?StreamWriter = null,
+    /// True once a streaming head has been sent; the returned Response must
+    /// then be ignored by the transport.
+    streamStarted: bool = false,
+    /// Status of the streamed response (for metrics and access logs).
+    streamStatus: u16 = 200,
+
+    /// Starts a streaming response with an explicit status and headers.
+    ///
+    /// The head is written immediately and the returned writer sends body
+    /// bytes as they are produced. HTTP/1.1 uses `Transfer-Encoding: chunked`
+    /// and the connection is closed when the handler returns; HTTP/1.0 is
+    /// delimited by the connection close. Only one stream per request.
+    pub fn startRawStreaming(self: *Context, status: u16, headers: anytype) !StreamWriter {
+        if (self.streamStarted) return error.StreamAlreadyStarted;
+        const w = self.stream orelse return error.StreamingUnsupported;
+        const hdrs = try headerSlice(self.allocator, headers);
+        try w.headFn(w.ctx, status, hdrs);
+        self.streamStarted = true;
+        self.streamStatus = status;
+        return w;
+    }
+
+    /// Starts a `text/event-stream` response (the SSE convenience form).
+    pub fn startSSEStreaming(self: *Context) !StreamWriter {
+        const hdrs = [_]Header{
+            .{ .name = "Content-Type", .value = "text/event-stream; charset=utf-8" },
+            .{ .name = "Cache-Control", .value = "no-cache" },
+        };
+        return self.startRawStreaming(200, hdrs[0..]);
+    }
 
     /// Invokes the next middleware in the pipeline, or the route handler if at the end.
     /// Order is deterministic: router middleware → route middleware → handler.
@@ -754,19 +860,19 @@ pub const Router = struct {
     middlewares: std.ArrayList(MiddlewareFn) = .empty,
     notFoundHandler: ?HandlerFn = null,
     errorHandler: ?ErrorHandlerFn = null,
-    statusHandlers: std.AutoHashMap(u16, HandlerFn),
+    statusHandlers: std.AutoHashMapUnmanaged(u16, HandlerFn),
     templateEngine: ?*anyopaque = null,
 
     pub fn init(allocator: Allocator) Router {
         return .{
             .allocator = allocator,
-            .statusHandlers = std.AutoHashMap(u16, HandlerFn).init(allocator),
+            .statusHandlers = .empty,
         };
     }
 
     pub fn deinit(self: *Router) void {
-        var freedPtrs = std.AutoHashMap(?*anyopaque, void).init(self.allocator);
-        defer freedPtrs.deinit();
+        var freedPtrs: std.AutoHashMapUnmanaged(?*anyopaque, void) = .empty;
+        defer freedPtrs.deinit(self.allocator);
 
         for (self.routes.items) |entry| {
             self.allocator.free(entry.path);
@@ -774,13 +880,13 @@ pub const Router = struct {
             if (entry.userData != null and entry.deinitData != null) {
                 if (!freedPtrs.contains(entry.userData)) {
                     entry.deinitData.?(entry.userData);
-                    freedPtrs.put(entry.userData, {}) catch {};
+                    freedPtrs.put(self.allocator, entry.userData, {}) catch {};
                 }
             }
         }
         self.routes.deinit(self.allocator);
         self.middlewares.deinit(self.allocator);
-        self.statusHandlers.deinit();
+        self.statusHandlers.deinit(self.allocator);
     }
 
     /// Registers a middleware that runs on all routed requests.
@@ -800,7 +906,7 @@ pub const Router = struct {
 
     /// Sets a custom error page / response handler for a specific HTTP status code (e.g. 403, 404, 500, 502, 503).
     pub fn setStatusHandler(self: *Router, statusCode: u16, handler: HandlerFn) !void {
-        try self.statusHandlers.put(statusCode, handler);
+        try self.statusHandlers.put(self.allocator, statusCode, handler);
     }
 
     pub fn add(self: *Router, method: Method, path: []const u8, handler: *const fn (*Context) anyerror!Response, opts: RouteOptions) RouteError!void {
@@ -973,15 +1079,17 @@ pub const Router = struct {
                 if (score > bestScore) {
                     bestScore = score;
                     best = entry;
-                    const savedRouter = ctx.activeRouter;
-                    const savedHandler = ctx.activeHandler;
-                    const savedMw = ctx.middlewareIndex;
-                    ctx.* = ctxParams;
-                    // match() must not clobber dispatch bookkeeping; dispatch
-                    // sets activeHandler/middlewareIndex itself.
-                    ctx.activeRouter = savedRouter;
-                    ctx.activeHandler = savedHandler;
-                    ctx.middlewareIndex = savedMw;
+                    // Copy only what matching owns. Replacing the whole
+                    // Context here would wipe transport-installed state
+                    // (streaming writer, dispatch bookkeeping) and any field
+                    // added to Context later.
+                    const n = ctxParams.paramCount;
+                    for (0..n) |i| ctx.params[i] = ctxParams.params[i];
+                    ctx.paramCount = n;
+                    ctx.path = clean;
+                    ctx.query = query;
+                    ctx.method = method;
+                    ctx.userData = entry.userData;
                     ctx.routeMiddleware = entry.middleware;
                     ctx.routeMiddlewareIndex = 0;
                 }

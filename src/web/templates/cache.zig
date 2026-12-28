@@ -31,10 +31,10 @@ pub const Cache = struct {
     // map templateName -> CachedTemplate
     // templateName -> heap CachedTemplate. The value must not live inline,
     // or a borrow can outlive the map slot it points into.
-    entries: std.StringHashMap(*CachedTemplate),
+    entries: std.StringHashMapUnmanaged(*CachedTemplate),
     // map dependencyName -> list of dependents
     // e.g. "base.html" -> ["index.html", "about.html"]
-    dependents: std.StringHashMap(std.ArrayList([]const u8)),
+    dependents: std.StringHashMapUnmanaged(std.ArrayList([]const u8)),
     /// Renders currently borrowing AST pointers. Evicted entries are
     /// parked in `garbage` (not freed) while this is nonzero, so a
     /// concurrent `invalidate`/`put` can never free an AST under an
@@ -46,8 +46,8 @@ pub const Cache = struct {
         return .{
             .allocator = allocator,
             .config = config,
-            .entries = std.StringHashMap(*CachedTemplate).init(allocator),
-            .dependents = std.StringHashMap(std.ArrayList([]const u8)).init(allocator),
+            .entries = .empty,
+            .dependents = .empty,
         };
     }
 
@@ -101,7 +101,7 @@ pub const Cache = struct {
             self.allocator.free(entry.key_ptr.*);
             self.freeEntry(entry.value_ptr.*);
         }
-        self.entries.deinit();
+        self.entries.deinit(self.allocator);
 
         var depIt = self.dependents.iterator();
         while (depIt.next()) |entry| {
@@ -111,7 +111,7 @@ pub const Cache = struct {
             }
             entry.value_ptr.deinit(self.allocator);
         }
-        self.dependents.deinit();
+        self.dependents.deinit(self.allocator);
 
         for (self.garbage.items) |g| self.freeEntry(g);
         self.garbage.deinit(self.allocator);
@@ -167,7 +167,7 @@ pub const Cache = struct {
         // point: addDependencyInternal below can fail, and freeing the
         // name on that path would leave the map holding freed memory,
         // which freeEntry would then free a second time.
-        self.entries.put(ownedName, entry) catch |err| {
+        self.entries.put(self.allocator, ownedName, entry) catch |err| {
             self.allocator.destroy(entry);
             self.allocator.free(ownedName);
             return err;
@@ -184,7 +184,7 @@ pub const Cache = struct {
     }
 
     fn addDependencyInternal(self: *Cache, target: []const u8, dependent: []const u8) !void {
-        const gop = try self.dependents.getOrPut(target);
+        const gop = try self.dependents.getOrPut(self.allocator, target);
         if (!gop.found_existing) {
             gop.key_ptr.* = try self.allocator.dupe(u8, target);
             gop.value_ptr.* = std.ArrayList([]const u8).empty;

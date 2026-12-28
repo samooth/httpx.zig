@@ -105,7 +105,7 @@ pub const Session = struct {
     hdec: hpackMod.Decoder,
     henc: hpackMod.Encoder,
 
-    streams: std.AutoHashMap(u31, *Stream),
+    streams: std.AutoHashMapUnmanaged(u31, *Stream),
     activePeerStreams: usize = 0,
 
     localSettings: Settings = .{},
@@ -138,7 +138,7 @@ pub const Session = struct {
             .cbs = cbs,
             .hdec = undefined,
             .henc = undefined,
-            .streams = std.AutoHashMap(u31, *Stream).init(allocator),
+            .streams = .empty,
         };
         s.hdec = hpackMod.Decoder.init(allocator);
         s.hdec.maxHeaderList = s.localSettings.maxHeaderListSize;
@@ -153,7 +153,7 @@ pub const Session = struct {
             sp.*.deinit();
             self.allocator.destroy(sp.*);
         }
-        self.streams.deinit();
+        self.streams.deinit(self.allocator);
         self.hdec.deinit();
         self.henc.deinit();
         self.inbuf.deinit(self.allocator);
@@ -404,7 +404,7 @@ pub const Session = struct {
             const s = try self.allocator.create(Stream);
             s.* = Stream.init(self.allocator, sid);
             s.state = .idle;
-            try self.streams.put(sid, s);
+            try self.streams.put(self.allocator, sid, s);
             if (self.role == .server and sid % 2 == 1) {
                 self.activePeerStreams += 1;
             }
@@ -639,7 +639,7 @@ pub const Session = struct {
             const s = try self.allocator.create(Stream);
             s.* = Stream.init(self.allocator, sid);
             s.state = .idle;
-            try self.streams.put(sid, s);
+            try self.streams.put(self.allocator, sid, s);
         }
         const st = self.streamPtr(sid).?;
         try st.onSendHeaders(endStream);

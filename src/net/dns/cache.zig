@@ -58,8 +58,8 @@ pub const Cache = struct {
     io: std.Io,
     cfg: Config,
     mu: sync.Spinlock = .{},
-    entries: std.StringHashMap(Entry),
-    inflight: std.StringHashMap(*Inflight),
+    entries: std.StringHashMapUnmanaged(Entry),
+    inflight: std.StringHashMapUnmanaged(*Inflight),
     lookupFn: LookupFn,
     lookupCtx: ?*anyopaque,
 
@@ -80,8 +80,8 @@ pub const Cache = struct {
             .allocator = allocator,
             .io = io,
             .cfg = cfg,
-            .entries = std.StringHashMap(Entry).init(allocator),
-            .inflight = std.StringHashMap(*Inflight).init(allocator),
+            .entries = .empty,
+            .inflight = .empty,
             .lookupFn = lookupFn,
             .lookupCtx = lookupCtx,
         };
@@ -93,14 +93,14 @@ pub const Cache = struct {
             self.freeAddrs(kv.value_ptr.addrs);
             self.allocator.free(kv.key_ptr.*);
         }
-        self.entries.deinit();
+        self.entries.deinit(self.allocator);
         var iit = self.inflight.iterator();
         while (iit.next()) |kv| {
             const n = kv.value_ptr.*;
             n.refs -= 1; // drop the map's reference
             if (n.refs == 0) self.allocator.destroy(n);
         }
-        self.inflight.deinit();
+        self.inflight.deinit(self.allocator);
     }
 
     fn freeAddrs(self: *Cache, addrs: []const []const u8) void {
@@ -164,7 +164,7 @@ pub const Cache = struct {
             self.mu.unlock();
             return error.OutOfMemory;
         };
-        self.inflight.put(nameCopy, node) catch {
+        self.inflight.put(self.allocator, nameCopy, node) catch {
             self.allocator.destroy(node);
             self.allocator.free(nameCopy);
             self.mu.unlock();
@@ -194,7 +194,7 @@ pub const Cache = struct {
             const cloned = self.cloneAddrs(fresh) catch null;
             if (cloned) |cl| {
                 if (self.entries.count() >= self.cfg.maxEntries) self.evictOneLocked();
-                self.entries.put(nameCopy, .{
+                self.entries.put(self.allocator, nameCopy, .{
                     .addrs = cl,
                     .expiresAt = clock.millisNow() + self.cfg.ttlMs,
                     .failed = false,
@@ -239,7 +239,7 @@ pub const Cache = struct {
 
     fn putNegativeLocked(self: *Cache, nameOwned: []u8) void {
         if (self.entries.count() >= self.cfg.maxEntries) self.evictOneLocked();
-        self.entries.put(nameOwned, .{
+        self.entries.put(self.allocator, nameOwned, .{
             .addrs = &.{},
             .expiresAt = clock.millisNow() + self.cfg.negativeTtlMs,
             .failed = true,

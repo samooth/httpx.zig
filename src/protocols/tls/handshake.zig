@@ -806,7 +806,7 @@ test "ClientHello encode produces valid frame" {
 
     // Must start with handshake type clientHello (0x01) + u24 length
     try std.testing.expectEqual(@as(u8, 0x01), encoded[0]);
-    const bodyLen: u24 = @as(u24, @intCast(encoded[1])) << 16 | @as(u24, @intCast(encoded[2])) << 8 | @as(u24, @intCast(encoded[3]));
+    const bodyLen: u24 = (@as(u24, @intCast(encoded[1])) << 16) | (@as(u24, @intCast(encoded[2])) << 8) | @as(u24, @intCast(encoded[3]));
     try std.testing.expectEqual(encoded.len - 4, bodyLen);
     try std.testing.expect(encoded.len > 40); // at minimum: version(2) + random(32) + csLen(2) + cs(2) + comp(2) + extLen(2) + extensions
 }

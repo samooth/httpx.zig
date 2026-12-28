@@ -128,7 +128,7 @@ pub const RateLimiter = struct {
     allocator: Allocator,
     defaultPolicy: RateLimitPolicy,
     maxEntries: usize,
-    buckets: std.StringHashMap(BucketEntry),
+    buckets: std.StringHashMapUnmanaged(BucketEntry),
     mutex: sync.Spinlock = .{},
     lastSweepMs: i64 = 0,
 
@@ -146,7 +146,7 @@ pub const RateLimiter = struct {
             .allocator = allocator,
             .defaultPolicy = p,
             .maxEntries = @max(1, config.maxEntries),
-            .buckets = std.StringHashMap(BucketEntry).init(allocator),
+            .buckets = .empty,
             .lastSweepMs = clock.millisNow(),
         };
     }
@@ -158,7 +158,7 @@ pub const RateLimiter = struct {
         while (it.next()) |k| {
             self.allocator.free(k.*);
         }
-        self.buckets.deinit();
+        self.buckets.deinit(self.allocator);
     }
 
     /// Evaluates rate limit for `key` against the default policy.
@@ -198,7 +198,7 @@ pub const RateLimiter = struct {
             }
             const ownedKey = try self.allocator.dupe(u8, key);
             errdefer self.allocator.free(ownedKey);
-            try self.buckets.put(ownedKey, .{
+            try self.buckets.put(self.allocator, ownedKey, .{
                 .tokens = capacity,
                 .lastUpdateMs = nowMs,
                 .lastAccessMs = nowMs,

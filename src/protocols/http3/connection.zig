@@ -213,7 +213,7 @@ pub const Connection = struct {
 
     /// Live H3 streams by QUIC stream ID (request/response exchanges in
     /// progress plus our unidirectional streams being fed).
-    streams: std.AutoHashMap(u64, h3stream.Stream) = undefined,
+    streams: std.AutoHashMapUnmanaged(u64, h3stream.Stream) = undefined,
     /// Peer's unidirectional streams by kind (duplicates are rejected).
     controlIn: ?u64 = null,
     encoderIn: ?u64 = null,
@@ -260,14 +260,14 @@ pub const Connection = struct {
             .nextBidiId = initiatorBit,
             .nextUniId = initiatorBit | 2,
         };
-        self.streams = std.AutoHashMap(u64, h3stream.Stream).init(allocator);
+        self.streams = .empty;
         return self;
     }
 
     pub fn deinit(self: *Connection) void {
         var it = self.streams.valueIterator();
         while (it.next()) |stp| stp.deinit();
-        self.streams.deinit();
+        self.streams.deinit(self.allocator);
         self.qenc.deinit();
         self.qdec.deinit();
     }
@@ -549,7 +549,7 @@ pub const Connection = struct {
             &self.qenc,
         );
         errdefer st.deinit();
-        try self.streams.put(sid, st);
+        try self.streams.put(self.allocator, sid, st);
         const stp = self.streams.getPtr(sid).?;
         stp.feed(data, fin);
         if (stp.failed) {
@@ -636,7 +636,7 @@ pub const Connection = struct {
             &self.qenc,
         );
         errdefer st.deinit();
-        try self.streams.put(sid, st);
+        try self.streams.put(self.allocator, sid, st);
         return sid;
     }
 
@@ -726,21 +726,21 @@ const MockQuic = struct {
     allocator: Allocator,
     sent: std.ArrayList(MockSent) = .empty,
     resets: std.ArrayList(MockReset) = .empty,
-    sendStreamEnd: std.AutoHashMap(u64, u64) = undefined,
+    sendStreamEnd: std.AutoHashMapUnmanaged(u64, u64) = undefined,
 
     const MockSent = struct { sid: u64, off: u64, len: usize, firstByte: u8, fin: bool };
     const MockReset = struct { sid: u64, code: u64, finalSize: u64 };
 
     fn init(a: Allocator) MockQuic {
         var m = MockQuic{ .allocator = a };
-        m.sendStreamEnd = std.AutoHashMap(u64, u64).init(a);
+        m.sendStreamEnd = .empty;
         return m;
     }
 
     fn deinit(self: *MockQuic) void {
         self.sent.deinit(self.allocator);
         self.resets.deinit(self.allocator);
-        self.sendStreamEnd.deinit();
+        self.sendStreamEnd.deinit(self.allocator);
     }
 
     pub fn sendStreamChecked(self: *MockQuic, sid: u64, off: u64, data: []const u8, fin: bool, nowMs: u64) !void {
@@ -753,7 +753,7 @@ const MockQuic = struct {
             .fin = fin,
         });
         const prev = self.sendStreamEnd.get(sid) orelse 0;
-        if (off + data.len > prev) try self.sendStreamEnd.put(sid, off + data.len);
+        if (off + data.len > prev) try self.sendStreamEnd.put(self.allocator, sid, off + data.len);
     }
 
     pub fn sendResetStream(self: *MockQuic, sid: u64, code: u64, finalSize: u64, nowMs: u64) !void {

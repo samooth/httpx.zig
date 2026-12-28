@@ -11,6 +11,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const compat = @import("../../common/compat.zig");
 const clock = @import("../../common/clock.zig");
 const sync = @import("../../common/sync.zig");
 const staticMod = @import("../static_files/serve.zig");
@@ -63,7 +64,7 @@ pub const Watcher = struct {
     allocator: Allocator,
     io: std.Io,
     config: Config,
-    entries: std.StringHashMap(FileEntry),
+    entries: std.StringHashMapUnmanaged(FileEntry),
     mutex: sync.Spinlock = .{},
     running: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
@@ -84,7 +85,7 @@ pub const Watcher = struct {
             .allocator = allocator,
             .io = io,
             .config = config,
-            .entries = std.StringHashMap(FileEntry).init(allocator),
+            .entries = .empty,
             .coalescer = .{ .windowMs = config.debounceMs },
         };
         errdefer w.deinit();
@@ -112,7 +113,7 @@ pub const Watcher = struct {
         while (it.next()) |entry| {
             self.allocator.free(entry.value_ptr.path);
         }
-        self.entries.deinit();
+        self.entries.deinit(self.allocator);
         self.mutex.unlock();
         self.allocator.destroy(self);
     }
@@ -231,7 +232,7 @@ pub const Watcher = struct {
                 defer d.close(io);
                 var walker = d.walk(self.allocator) catch null;
                 if (walker) |*w| {
-                    defer w.deinit();
+                    defer compat.walkerDeinit(w, io);
                     while (w.next(io) catch null) |entry| {
                         if (seen.items.len >= self.config.maxFiles) break;
                         if (entry.kind != .file) continue;
@@ -275,10 +276,10 @@ pub const Watcher = struct {
         }
 
         // Membership set over scratch paths (borrowed; `seen` outlives it).
-        var seenSet = std.StringHashMap(void).init(self.allocator);
-        defer seenSet.deinit();
+        var seenSet: std.StringHashMapUnmanaged(void) = .empty;
+        defer seenSet.deinit(self.allocator);
         for (seen.items) |*f| {
-            seenSet.put(f.path, {}) catch continue;
+            seenSet.put(self.allocator, f.path, {}) catch continue;
         }
 
         // Phase 2 (brief lock): diff scratch against tracked entries.
@@ -297,7 +298,7 @@ pub const Watcher = struct {
             } else {
                 // New file detected; ownership moves into the map.
                 const ownedPath = self.allocator.dupe(u8, f.path) catch continue;
-                self.entries.put(ownedPath, .{
+                self.entries.put(self.allocator, ownedPath, .{
                     .path = ownedPath,
                     .mtimeNs = f.mtimeNs,
                     .size = f.size,
@@ -355,7 +356,7 @@ pub const Watcher = struct {
         var d = cwd.openDir(io, dir, .{ .iterate = true }) catch return;
         defer d.close(io);
         var walker = d.walk(self.allocator) catch return;
-        defer walker.deinit();
+        defer compat.walkerDeinit(&walker, self.io);
         while (walker.next(io) catch null) |entry| {
             if (seen.items.len >= self.config.maxFiles) break;
             if (entry.kind != .file) continue;
@@ -441,7 +442,7 @@ pub const Watcher = struct {
         for (createdIdx.items) |si| {
             const f = &seen.items[si];
             const ownedPath = self.allocator.dupe(u8, f.path) catch continue;
-            self.entries.put(ownedPath, .{ .path = ownedPath, .mtimeNs = f.mtimeNs, .size = f.size }) catch {
+            self.entries.put(self.allocator, ownedPath, .{ .path = ownedPath, .mtimeNs = f.mtimeNs, .size = f.size }) catch {
                 self.allocator.free(ownedPath);
                 continue;
             };
@@ -499,7 +500,7 @@ pub const Watcher = struct {
         }
         const owned = try self.allocator.dupe(u8, path);
         errdefer self.allocator.free(owned);
-        try self.entries.put(owned, .{
+        try self.entries.put(self.allocator, owned, .{
             .path = owned,
             .mtimeNs = st.mtimeNs,
             .size = st.size,
@@ -732,7 +733,7 @@ pub const Watcher = struct {
                 self.notifyChangeFull(path, null, .modified, false);
             } else {
                 const owned = self.allocator.dupe(u8, path) catch return;
-                self.entries.put(owned, .{ .path = owned, .mtimeNs = st.mtimeNs, .size = st.size }) catch {
+                self.entries.put(self.allocator, owned, .{ .path = owned, .mtimeNs = st.mtimeNs, .size = st.size }) catch {
                     self.allocator.free(owned);
                     return;
                 };

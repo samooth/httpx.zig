@@ -159,6 +159,7 @@ pub const router = struct {
     pub const Context = @import("web/router/router.zig").Context;
     pub const Response = @import("web/router/router.zig").Response;
     pub const Header = @import("web/router/router.zig").Header;
+    pub const StreamWriter = @import("web/router/router.zig").StreamWriter;
     pub const HandlerFn = @import("web/router/router.zig").HandlerFn;
     pub const NextFn = @import("web/router/router.zig").NextFn;
     pub const MiddlewareFn = @import("web/router/router.zig").MiddlewareFn;
@@ -402,6 +403,9 @@ pub const StreamConn = server.StreamConn;
 pub const Router = router.Router;
 pub const Context = router.Context;
 pub const Response = router.Response;
+/// Incremental response writer returned by `Context.startSSEStreaming`
+/// and `Context.startRawStreaming`.
+pub const StreamWriter = router.StreamWriter;
 
 // Concurrency & Utilities
 pub const WorkerPoolConfig = @import("concurrency/workerPool.zig").Config;

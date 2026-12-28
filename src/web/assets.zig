@@ -32,14 +32,14 @@ pub const Asset = struct {
 /// Thread-safe registry for embedded production assets and filesystem fallback.
 pub const AssetStore = struct {
     allocator: Allocator,
-    assets: std.StringHashMap(Asset),
+    assets: std.StringHashMapUnmanaged(Asset),
     lock: sync.Spinlock = .{},
     fsRoot: ?[]const u8 = null,
 
     pub fn init(allocator: Allocator) AssetStore {
         return .{
             .allocator = allocator,
-            .assets = std.StringHashMap(Asset).init(allocator),
+            .assets = .empty,
             .fsRoot = null,
         };
     }
@@ -51,7 +51,7 @@ pub const AssetStore = struct {
             self.allocator.free(entry.key_ptr.*);
             self.allocator.free(entry.value_ptr.etag);
         }
-        self.assets.deinit();
+        self.assets.deinit(self.allocator);
         self.lock.unlock();
     }
 
@@ -98,7 +98,7 @@ pub const AssetStore = struct {
             self.allocator.free(old.value.etag);
         }
 
-        try self.assets.put(ownedKey, .{
+        try self.assets.put(self.allocator, ownedKey, .{
             .path = ownedKey,
             .content = content,
             .contentType = ct,

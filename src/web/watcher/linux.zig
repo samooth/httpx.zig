@@ -8,6 +8,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const compat = @import("../../common/compat.zig");
 const linux = std.os.linux;
 
 const IN_NONBLOCK: u32 = 0o4000;
@@ -73,7 +74,7 @@ pub const Backend = struct {
     io: std.Io,
     fd: std.posix.fd_t = -1,
     /// wd -> watched directory path (owned).
-    watches: std.AutoHashMap(i32, []u8),
+    watches: std.AutoHashMapUnmanaged(i32, []u8),
     root: []u8 = &.{},
     dirty: bool = false,
 
@@ -81,7 +82,7 @@ pub const Backend = struct {
         var self = Backend{
             .allocator = allocator,
             .io = io,
-            .watches = std.AutoHashMap(i32, []u8).init(allocator),
+            .watches = .empty,
         };
         errdefer self.deinit();
         self.fd = try syscallFd(linux.inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
@@ -99,7 +100,7 @@ pub const Backend = struct {
         while (it.next()) |entry| {
             self.allocator.free(entry.value_ptr.*);
         }
-        self.watches.deinit();
+        self.watches.deinit(self.allocator);
         if (self.root.len > 0) self.allocator.free(self.root);
     }
 
@@ -114,7 +115,7 @@ pub const Backend = struct {
             return;
         }
         const owned = self.allocator.dupe(u8, path) catch return;
-        self.watches.put(wd, owned) catch {
+        self.watches.put(self.allocator, wd, owned) catch {
             self.allocator.free(owned);
         };
     }
@@ -125,7 +126,7 @@ pub const Backend = struct {
         var dir = cwd.openDir(self.io, root, .{ .iterate = true }) catch return;
         defer dir.close(self.io);
         var walker = dir.walk(self.allocator) catch return;
-        defer walker.deinit();
+        defer compat.walkerDeinit(&walker, self.io);
         while (walker.next(self.io) catch null) |entry| {
             if (entry.kind != .directory) continue;
             if (entry.path.len > 512) continue;

@@ -137,14 +137,15 @@ pub const GlobalEntry = struct {
 };
 
 pub const GlobalMap = struct {
-    map: std.StringHashMap(GlobalEntry),
+    allocator: Allocator,
+    map: std.StringHashMapUnmanaged(GlobalEntry),
 
     pub fn init(allocator: Allocator) GlobalMap {
-        return .{ .map = std.StringHashMap(GlobalEntry).init(allocator) };
+        return .{ .allocator = allocator, .map = .empty };
     }
 
     pub fn deinit(self: *GlobalMap) void {
-        self.map.deinit();
+        self.map.deinit(self.allocator);
     }
 };
 
@@ -178,18 +179,19 @@ pub const FilterKwarg = struct {
 };
 
 pub const FilterRegistry = struct {
-    map: std.StringHashMap(FilterFn),
+    allocator: Allocator,
+    map: std.StringHashMapUnmanaged(FilterFn),
 
     pub fn init(allocator: Allocator) FilterRegistry {
-        return .{ .map = std.StringHashMap(FilterFn).init(allocator) };
+        return .{ .allocator = allocator, .map = .empty };
     }
 
     pub fn deinit(self: *FilterRegistry) void {
-        self.map.deinit();
+        self.map.deinit(self.allocator);
     }
 
     pub fn register(self: *FilterRegistry, name: []const u8, func: FilterFn) !void {
-        try self.map.put(name, func);
+        try self.map.put(self.allocator, name, func);
     }
 
     pub fn lookup(self: *const FilterRegistry, name: []const u8) ?FilterFn {
@@ -1749,7 +1751,7 @@ fn filterWordwrap(allocator: Allocator, value: Value, args: []const Value, kwarg
             var w = word;
             while (w.len > 0) {
                 const room = if (lineLen == 0) width else if (width > lineLen + 1) width - lineLen - 1 else 0;
-                if (w.len <= room or lineLen == 0 and w.len <= width) {
+                if (w.len <= room or (lineLen == 0 and w.len <= width)) {
                     if (!firstWord and lineLen > 0) {
                         try out.append(allocator, ' ');
                         lineLen += 1;
@@ -2018,18 +2020,19 @@ pub fn builtinFilter(name: []const u8) ?FilterFn {
 }
 
 const MacroTable = struct {
-    map: std.StringHashMap(parserMod.MacroDef),
+    allocator: Allocator,
+    map: std.StringHashMapUnmanaged(parserMod.MacroDef),
 
     fn init(allocator: Allocator) MacroTable {
-        return .{ .map = std.StringHashMap(parserMod.MacroDef).init(allocator) };
+        return .{ .allocator = allocator, .map = .empty };
     }
 
     fn deinit(self: *MacroTable) void {
-        self.map.deinit();
+        self.map.deinit(self.allocator);
     }
 
     fn addIfAbsent(self: *MacroTable, def: parserMod.MacroDef) !void {
-        if (!self.map.contains(def.name)) try self.map.put(def.name, def);
+        if (!self.map.contains(def.name)) try self.map.put(self.allocator, def.name, def);
     }
 
     fn get(self: *const MacroTable, name: []const u8) ?parserMod.MacroDef {
@@ -4359,7 +4362,7 @@ const Partial = struct { name: []const u8, src: []const u8 };
 
 /// Test-only multi-template provider: maps names to pre-parsed ASTs.
 const MapProvider = struct {
-    map: std.StringHashMap(*const TemplateAst),
+    map: std.StringHashMapUnmanaged(*const TemplateAst),
     fn get(ptr: *const anyopaque, name: []const u8) ?*const TemplateAst {
         const self: *const @This() = @ptrCast(@alignCast(ptr));
         return self.map.get(name);
@@ -4383,13 +4386,13 @@ fn renderWithPartials(
         asts.deinit(alloc);
     }
     try asts.ensureTotalCapacity(alloc, partials.len);
-    var map = std.StringHashMap(*const TemplateAst).init(alloc);
-    defer map.deinit();
+    var map: std.StringHashMapUnmanaged(*const TemplateAst) = .empty;
+    defer map.deinit(alloc);
     for (partials) |p| {
         var parser = parserMod.Parser.init(alloc, p.name, p.src);
         const ast = try parser.parse();
         try asts.append(alloc, ast);
-        try map.put(p.name, &asts.items[asts.items.len - 1]);
+        try map.put(alloc, p.name, &asts.items[asts.items.len - 1]);
     }
     var mainParser = parserMod.Parser.init(alloc, "main.html", mainSrc);
     var mainAst = try mainParser.parse();
@@ -4455,9 +4458,9 @@ test "Renderer reports import errors" {
         var ctx = try Context.init(alloc, .{});
         defer ctx.deinit();
         const renderer = Renderer{};
-        const mp = MapProvider{ .map = std.StringHashMap(*const TemplateAst).init(alloc) };
+        const mp = MapProvider{ .map = std.StringHashMapUnmanaged(*const TemplateAst).empty };
         var m = mp;
-        defer m.map.deinit();
+        defer m.map.deinit(alloc);
         try testing.expectError(error.TemplateNotFound, renderer.renderToString(alloc, &ast, &ctx, m.provider()));
     }
     // Missing macro name.
@@ -4881,7 +4884,7 @@ test "Renderer urlFor-style globals take kwargs" {
     }.f;
     var reg = GlobalMap.init(alloc);
     defer reg.deinit();
-    try reg.map.put("urlFor", .{ .func = urlFor });
+    try reg.map.put(alloc, "urlFor", .{ .func = urlFor });
     var parser = parserMod.Parser.init(alloc, "t.html", "{{ urlFor(\"user\", id=7) }}");
     var ast = try parser.parse();
     defer ast.deinit();

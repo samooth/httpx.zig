@@ -126,7 +126,7 @@ pub fn parseProxyUrl(url: []const u8) ?struct { kind: ProxyKind, host: []const u
     if (std.mem.lastIndexOfScalar(u8, rest, ':')) |colon| {
         // Do not split inside a bracketed IPv6 literal.
         const bracketed = std.mem.indexOfScalar(u8, rest, '[') != null;
-        if (!bracketed or std.mem.lastIndexOfScalar(u8, rest, ']') orelse 0 < colon) {
+        if (!bracketed or (std.mem.lastIndexOfScalar(u8, rest, ']') orelse 0) < colon) {
             port = std.fmt.parseInt(u16, rest[colon + 1 ..], 10) catch return null;
             host = rest[0..colon];
         }

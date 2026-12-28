@@ -119,7 +119,7 @@ pub const Engine = struct {
     pub fn addGlobal(self: *Engine, name: []const u8, func: rendererMod.GlobalFn, userData: ?*const anyopaque) !void {
         self.lock.lock();
         defer self.lock.unlock();
-        try self.globals.map.put(name, .{ .func = func, .userData = userData });
+        try self.globals.map.put(self.allocator, name, .{ .func = func, .userData = userData });
     }
 
     /// Provides AST lookup for includes and inheritance.

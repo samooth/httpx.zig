@@ -544,7 +544,7 @@ fn discoverFiles(allocator: Allocator, io: std.Io, root: []const u8, out: *std.A
     var dir = cwd.openDir(io, root, .{ .iterate = true }) catch return error.FileNotFound;
     defer dir.close(io);
     var walker = try dir.walk(allocator);
-    defer walker.deinit();
+    defer compat.walkerDeinit(&walker, io);
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         var p = try allocator.dupe(u8, entry.path);
